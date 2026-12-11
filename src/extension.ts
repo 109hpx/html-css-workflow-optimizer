@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
-import { aiRefactorCommand } from './ai/refactor';
+import { PREVIEW_SCHEME, aiRefactorCommand, previewContentProvider } from './ai/refactor';
 import { InlineHelper } from './ai/inline';
 import { selectModelCommand } from './ai/modelPicker';
+import { initCredentials, offerLegacyMigration } from './ai/credentials';
+import { clearApiKeyCommand, setApiKeyCommand } from './ai/keyCommands';
 import { errorMessage, isEnabled, isHtml } from './config';
 import { CssCompletionProvider, HtmlCompletionProvider } from './html/completion';
 import { TagEditor } from './html/tagEditing';
@@ -13,6 +15,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const cssSync = new CssSync(log);
 
   context.subscriptions.push(
+    initCredentials(context),
+    vscode.workspace.registerTextDocumentContentProvider(PREVIEW_SCHEME, previewContentProvider),
     log,
     cssSync,
     new TagEditor(),
@@ -34,6 +38,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('workflowOptimizer.aiRefactor', aiRefactorCommand),
     vscode.commands.registerCommand('workflowOptimizer.selectModel', selectModelCommand),
+    vscode.commands.registerCommand('workflowOptimizer.setApiKey', setApiKeyCommand),
+    vscode.commands.registerCommand('workflowOptimizer.clearApiKey', clearApiKeyCommand),
     vscode.commands.registerCommand('workflowOptimizer.generateDomHandlers', generateDomHandlersCommand),
     vscode.commands.registerCommand('workflowOptimizer.syncCss', async () => {
       const doc = vscode.window.activeTextEditor?.document;
@@ -51,6 +57,10 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.commands.executeCommand('editor.action.inlineSuggest.trigger'),
     ),
   );
+
+  if (isEnabled()) {
+    void offerLegacyMigration().catch(err => log.error(`API key migration failed: ${errorMessage(err)}`));
+  }
 }
 
 export function deactivate(): void {}

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { errorMessage, settings } from '../config';
 import { complete, providerReady } from './client';
+import { effectiveSettings } from './credentials';
 
 const PREFIX_CHARS = 3000;
 const SUFFIX_CHARS = 800;
@@ -37,8 +38,8 @@ export class InlineHelper implements vscode.InlineCompletionItemProvider {
     if (!s.enable || !s.enableInlineHelper || ctx.selectedCompletionInfo) return undefined;
     const manual = ctx.triggerKind === vscode.InlineCompletionTriggerKind.Invoke;
     if (!manual && s.inlineTriggerMode === 'MANUAL') return undefined;
-    if (!providerReady(s)) {
-      if (manual) vscode.window.setStatusBarMessage('Workflow Optimizer: set "workflowOptimizer.apiKey" to use the inline helper.', 4000);
+    if (!providerReady(await effectiveSettings(doc))) {
+      if (manual) vscode.window.setStatusBarMessage('Workflow Optimizer: run "Set API Key" to use the inline helper.', 4000);
       return undefined;
     }
 

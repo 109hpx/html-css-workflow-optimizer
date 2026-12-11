@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { AiProvider, Settings, errorMessage, settings } from '../config';
+import { PROVIDER_LABELS, effectiveSettings, providerForKey } from './credentials';
 
 export class AiError extends Error {}
 
@@ -25,14 +26,27 @@ const DEFAULTS: Record<Exclude<AiProvider, 'copilot'>, ProviderDefaults> = {
   local: { endpoint: 'http://localhost:11434/v1/chat/completions', model: 'llama3.2', needsKey: false },
 };
 
-const KEY_PREFIXES: [prefix: string, provider: AiProvider][] = [['gsk_', 'groq'], ['AIza', 'gemini-3.5-flash']];
+const SET_KEY_HINT = 'Run "Workflow Optimizer: Set API Key".';
 
-/** Fails fast when the key clearly belongs to a different provider (e.g. a Groq key with Gemini selected). */
-function assertKeyMatchesProvider(s: Settings): void {
-  const owner = KEY_PREFIXES.find(([prefix]) => s.apiKey.startsWith(prefix))?.[1];
-  if (owner && owner !== s.aiProvider && s.aiProvider !== 'local' && s.aiProvider !== 'copilot') {
-    throw new AiError(`The API key looks like a "${owner}" key, but "workflowOptimizer.aiProvider" is "${s.aiProvider}".`);
+/** Validates that a usable key is configured for the provider before any request is sent. */
+function assertKey(s: Settings, d: ProviderDefaults): void {
+  const label = PROVIDER_LABELS[s.aiProvider];
+  if (d.needsKey && !s.apiKey) throw new AiError(`No API key stored for ${label}. ${SET_KEY_HINT}`);
+  const owner = providerForKey(s.apiKey);
+  if (owner && owner !== s.aiProvider && s.aiProvider !== 'local') {
+    throw new AiError(`The ${label} API key looks like a ${PROVIDER_LABELS[owner]} key. ${SET_KEY_HINT}`);
   }
+}
+
+function httpError(status: number, raw: string, data: any): AiError {
+  const detail = data?.error?.message ?? data?.error ?? raw;
+  const text = String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 300);
+  const hint = status === 401 || status === 403 || /api.?key/i.test(text)
+    ? ` The key may be revoked or belong to another provider. ${SET_KEY_HINT}`
+    : status === 404 || /model|decommission/i.test(text)
+      ? ' Run "Workflow Optimizer: Select AI Model" to pick an available model.'
+      : '';
+  return new AiError(`HTTP ${status}: ${text}${hint}`);
 }
 
 /** True when the active provider can be called without prompting the user for configuration. */
@@ -55,16 +69,7 @@ async function postJson(url: string, headers: Record<string, string>, body: unkn
   } catch {
     data = undefined;
   }
-  if (!res.ok) {
-    const detail = data?.error?.message ?? data?.error ?? raw;
-    const text = String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 300);
-    const hint = res.status === 401 || res.status === 403 || /api.?key/i.test(text)
-      ? ' Check "workflowOptimizer.apiKey" (it may be revoked or belong to another provider).'
-      : res.status === 404 || /model|decommission/i.test(text)
-        ? ' Run "Workflow Optimizer: Select AI Model" to pick an available model.'
-        : '';
-    throw new AiError(`HTTP ${res.status}: ${text}${hint}`);
-  }
+  if (!res.ok) throw httpError(res.status, raw, data);
   if (data === undefined) throw new AiError('The provider returned a non-JSON response.');
   return data;
 }
@@ -107,8 +112,16 @@ async function getJson(url: string, headers: Record<string, string>, token: vsco
   const onCancel = token.onCancellationRequested(() => controller.abort());
   try {
     const res = await fetch(url, { headers, signal: controller.signal });
-    if (!res.ok) throw new AiError(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    return await res.json();
+    const raw = await res.text();
+    let data: any;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = undefined;
+    }
+    if (!res.ok) throw httpError(res.status, raw, data);
+    if (data === undefined) throw new AiError('The provider returned a non-JSON response.');
+    return data;
   } catch (err) {
     if (token.isCancellationRequested) throw new vscode.CancellationError();
     throw err instanceof AiError ? err : new AiError(`Could not list models from ${url}: ${errorMessage(err)}`);
@@ -118,16 +131,15 @@ async function getJson(url: string, headers: Record<string, string>, token: vsco
   }
 }
 
-/** Model ids the active provider currently offers. */
-export async function listModels(token: vscode.CancellationToken): Promise<string[]> {
-  const s = settings();
+/** Model ids a provider (default: the active one) currently offers. */
+export async function listModels(token: vscode.CancellationToken, provider?: AiProvider): Promise<string[]> {
+  const s = await effectiveSettings(undefined, provider);
   if (s.aiProvider === 'copilot') {
     const models = await vscode.lm.selectChatModels({ vendor: 'copilot' });
     return [...new Set(models.map(m => m.family))].sort();
   }
   const d = DEFAULTS[s.aiProvider];
-  if (d.needsKey && !s.apiKey) throw new AiError(`Missing API key for provider "${s.aiProvider}". Set "workflowOptimizer.apiKey" in Settings.`);
-  assertKeyMatchesProvider(s);
+  assertKey(s, d);
   if (s.aiProvider === 'gemini-3.5-flash') {
     const data = await getJson(`${(s.endpoint || d.endpoint).replace(/\/+$/, '')}/models?pageSize=1000`, { 'x-goog-api-key': s.apiKey }, token);
     return (data?.models ?? [])
@@ -156,7 +168,7 @@ async function callCopilot(s: Settings, req: AiRequest, token: vscode.Cancellati
 
 /** Sends one prompt to the configured provider. Throws CancellationError, AiError or Error. */
 export async function complete(req: AiRequest, token: vscode.CancellationToken): Promise<string> {
-  const s = settings();
+  const s = await effectiveSettings();
   if (s.aiProvider === 'copilot') {
     try {
       return stripFences(await callCopilot(s, req, token));
@@ -167,10 +179,7 @@ export async function complete(req: AiRequest, token: vscode.CancellationToken):
   }
 
   const d = DEFAULTS[s.aiProvider];
-  if (d.needsKey && !s.apiKey) {
-    throw new AiError(`Missing API key for provider "${s.aiProvider}". Set "workflowOptimizer.apiKey" in Settings.`);
-  }
-  assertKeyMatchesProvider(s);
+  assertKey(s, d);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   const onCancel = token.onCancellationRequested(() => controller.abort());

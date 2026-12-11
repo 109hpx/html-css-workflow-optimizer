@@ -9,8 +9,18 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
 - **Templates** – `@` + Enter in HTML inserts a page skeleton; `#` + Enter in CSS inserts a base stylesheet.
 - **HTML → CSS sync** – appends missing `#id{}` and `.class{}` rules to the linked stylesheet (or `styl.css` / `style.css`) and reports ids and classes no longer used in HTML.
 - **DOM scaffolding** – on save, generates `function Handler(){ let id = document.getElementById("id").value; }` from `<input>` elements above an inline `<script>`.
-- **AI refactoring** – select code, press `Ctrl+Shift+Alt+R`, type `@instruction`, then choose **Apply** or **Dismiss**.
+- **AI refactoring** – select code, press `Ctrl+Shift+Alt+R`, type `@instruction`, then choose **Apply**, **Preview** (side-by-side diff of the whole file before deciding) or **Dismiss**.
 - **Inline helper** – optional AI inline suggestions (`AUTO` or `MANUAL`).
+
+## API keys
+
+Run **Workflow Optimizer: Set API Key** (Ctrl+Shift+P), pick the provider and paste the key. Keys are:
+
+- stored in VS Code's encrypted secret storage (OS keychain), never in `settings.json`, so Settings Sync does not upload them;
+- kept separately per provider, so switching between Groq and Gemini needs no re-entering;
+- verified right after saving.
+
+**Workflow Optimizer: Select AI Model** remembers a model per provider. **Remove API Key** deletes a stored key. An existing plain-text `workflowOptimizer.apiKey` is offered for migration on startup.
 
 ## Settings
 
@@ -18,11 +28,11 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
 |---|---|---|
 | `workflowOptimizer.enable` | `true` | Enable Workflow Optimizer |
 | `workflowOptimizer.aiProvider` | `gemini-3.5-flash` | `gemini-3.5-flash`, `groq`, `copilot`, `local` |
-| `workflowOptimizer.apiKey` | `""` | Provider API key (not needed for `copilot`; optional for `local`) |
+| `workflowOptimizer.apiKey` | `""` | Plain-text fallback key; prefer **Set API Key** |
 | `workflowOptimizer.enableInlineHelper` | `true` | Enable inline helper |
 | `workflowOptimizer.inlineTriggerMode` | `AUTO` | `AUTO` or `MANUAL` |
 | `workflowOptimizer.inlineDelayMs` | `700` | Inline helper delay in ms |
 | `workflowOptimizer.endpoint` | `""` | Advanced: custom endpoint URL |
-| `workflowOptimizer.model` | `""` | Advanced: custom model id |
+| `workflowOptimizer.model` | `""` | Advanced: one model id for every provider; prefer **Select AI Model** |
 
 The extension sets `html.autoClosingTags` to `false` by default to avoid duplicate closing tags.
