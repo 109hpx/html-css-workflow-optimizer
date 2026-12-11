@@ -1,0 +1,54 @@
+export interface AttrValue {
+  value: string;
+  start: number;
+  end: number;
+}
+
+const CSS_IDENT = /^-?[A-Za-z_][\w-]*$/;
+
+export const isCssIdent = (s: string): boolean => CSS_IDENT.test(s);
+
+export const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Blanks comments, <script> and <style> blocks while preserving offsets. */
+export function maskNonMarkup(html: string): string {
+  return html.replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, m => m.replace(/[^\n]/g, ' '));
+}
+
+export const stripCssComments = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+/** Values of a quoted attribute (not matching e.g. data-id for "id"), with value offsets. */
+export function collectAttr(html: string, attr: string): AttrValue[] {
+  const re = new RegExp(`(?<![\\w:-])${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'gi');
+  const out: AttrValue[] = [];
+  for (const m of html.matchAll(re)) {
+    const value = m[1] ?? m[2] ?? '';
+    const end = m.index! + m[0].length - 1;
+    out.push({ value, start: end - value.length, end });
+  }
+  return out;
+}
+
+export function attrOf(tag: string, attr: string): string | undefined {
+  const m = new RegExp(`(?<![\\w:-])${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i').exec(tag);
+  return m ? (m[1] ?? m[2] ?? m[3]) : undefined;
+}
+
+export function collectIds(html: string): Set<string> {
+  return new Set(collectAttr(maskNonMarkup(html), 'id').map(a => a.value.trim()).filter(isCssIdent));
+}
+
+export function collectClasses(html: string): Set<string> {
+  return new Set(collectAttr(maskNonMarkup(html), 'class').flatMap(a => a.value.split(/\s+/)).filter(isCssIdent));
+}
+
+/** Class names used in CSS selectors (declarations, at-rule preludes, strings and [attr] parts ignored). */
+export function cssSelectorClasses(css: string): Set<string> {
+  const out = new Set<string>();
+  for (const [, selector] of stripCssComments(css).matchAll(/([^{}]+)\{/g)) {
+    if (selector.trim().startsWith('@')) continue;
+    const cleaned = selector.replace(/"[^"]*"|'[^']*'|\[[^\]]*\]/g, '');
+    for (const m of cleaned.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)) out.add(m[1]);
+  }
+  return out;
+}

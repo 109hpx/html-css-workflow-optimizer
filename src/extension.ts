@@ -1,0 +1,56 @@
+import * as vscode from 'vscode';
+import { aiRefactorCommand } from './ai/refactor';
+import { InlineHelper } from './ai/inline';
+import { selectModelCommand } from './ai/modelPicker';
+import { errorMessage, isEnabled, isHtml } from './config';
+import { CssCompletionProvider, HtmlCompletionProvider } from './html/completion';
+import { TagEditor } from './html/tagEditing';
+import { CssSync } from './sync/cssSync';
+import { computeScaffoldEdits, generateDomHandlersCommand } from './sync/domScaffold';
+
+export function activate(context: vscode.ExtensionContext): void {
+  const log = vscode.window.createOutputChannel('HTML & CSS Workflow Optimizer', { log: true });
+  const cssSync = new CssSync(log);
+
+  context.subscriptions.push(
+    log,
+    cssSync,
+    new TagEditor(),
+    vscode.languages.registerCompletionItemProvider({ language: 'html' }, new HtmlCompletionProvider(), '@', '<'),
+    vscode.languages.registerCompletionItemProvider({ language: 'css' }, new CssCompletionProvider(), '#'),
+    vscode.languages.registerInlineCompletionItemProvider(
+      [{ language: 'html' }, { language: 'css' }, { language: 'javascript' }],
+      new InlineHelper(),
+    ),
+    // DOM scaffolding is folded into the save itself, so the saved file never ends up dirty again.
+    vscode.workspace.onWillSaveTextDocument(e => {
+      if (e.document.languageId !== 'html' || !isEnabled(e.document)) return;
+      try {
+        const edits = computeScaffoldEdits(e.document);
+        if (edits.length) e.waitUntil(Promise.resolve(edits));
+      } catch (err) {
+        log.error(`DOM scaffolding failed: ${errorMessage(err)}`);
+      }
+    }),
+    vscode.commands.registerCommand('workflowOptimizer.aiRefactor', aiRefactorCommand),
+    vscode.commands.registerCommand('workflowOptimizer.selectModel', selectModelCommand),
+    vscode.commands.registerCommand('workflowOptimizer.generateDomHandlers', generateDomHandlersCommand),
+    vscode.commands.registerCommand('workflowOptimizer.syncCss', async () => {
+      const doc = vscode.window.activeTextEditor?.document;
+      if (!doc || !isHtml(doc)) {
+        void vscode.window.showInformationMessage('Open a saved HTML file to sync its selectors to CSS.');
+        return;
+      }
+      if (!isEnabled(doc)) {
+        void vscode.window.showWarningMessage('HTML & CSS Workflow Optimizer is disabled (workflowOptimizer.enable).');
+        return;
+      }
+      await cssSync.run(doc, true);
+    }),
+    vscode.commands.registerCommand('workflowOptimizer.triggerInlineHelper', () =>
+      vscode.commands.executeCommand('editor.action.inlineSuggest.trigger'),
+    ),
+  );
+}
+
+export function deactivate(): void {}

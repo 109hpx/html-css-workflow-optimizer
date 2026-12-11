@@ -1,0 +1,161 @@
+{
+  "name": "html-css-workflow-optimizer",
+  "displayName": "HTML & CSS Workflow Optimizer",
+  "description": "Eliminates repetitive HTML/CSS boilerplate: smart tag completion, HTML-to-CSS selector sync, DOM handler scaffolding and optional minimalist inline AI refactoring.",
+  "version": "0.1.2",
+  "publisher": "workflow-optimizer",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Snippets",
+    "Formatters",
+    "Other"
+  ],
+  "keywords": [
+    "html",
+    "css",
+    "snippets",
+    "boilerplate",
+    "ai"
+  ],
+  "activationEvents": [
+    "onLanguage:html",
+    "onLanguage:css",
+    "onLanguage:javascript"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "workflowOptimizer.aiRefactor",
+        "title": "AI Refactor Selection",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.selectModel",
+        "title": "Select AI Model",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.generateDomHandlers",
+        "title": "Generate DOM Handlers from Inputs",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.syncCss",
+        "title": "Sync HTML Selectors to CSS",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.triggerInlineHelper",
+        "title": "Trigger Inline Helper",
+        "category": "Workflow Optimizer"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "workflowOptimizer.aiRefactor",
+        "key": "ctrl+shift+alt+r",
+        "mac": "cmd+shift+alt+r",
+        "when": "editorTextFocus && editorHasSelection && !editorReadonly"
+      },
+      {
+        "command": "workflowOptimizer.triggerInlineHelper",
+        "key": "ctrl+shift+alt+space",
+        "mac": "cmd+shift+alt+space",
+        "when": "editorTextFocus && !editorReadonly"
+      }
+    ],
+    "configurationDefaults": {
+      "html.autoClosingTags": false
+    },
+    "configuration": {
+      "title": "HTML & CSS Workflow Optimizer",
+      "properties": {
+        "workflowOptimizer.enable": {
+          "type": "boolean",
+          "default": true,
+          "order": 0,
+          "description": "Enable Workflow Optimizer. When disabled, no completions, synchronization, scaffolding or AI commands are triggered."
+        },
+        "workflowOptimizer.aiProvider": {
+          "type": "string",
+          "enum": [
+            "gemini-3.5-flash",
+            "groq",
+            "copilot",
+            "local"
+          ],
+          "enumDescriptions": [
+            "Google Gemini Flash, default model gemini-flash-latest (requires a Gemini API key).",
+            "Groq OpenAI-compatible API, default model openai/gpt-oss-120b (requires a Groq API key).",
+            "GitHub Copilot via the VS Code Language Model API (no API key required).",
+            "Local OpenAI-compatible server, e.g. Ollama or LM Studio (API key optional)."
+          ],
+          "default": "gemini-3.5-flash",
+          "order": 1,
+          "description": "Select the AI provider used for refactoring and inline suggestions."
+        },
+        "workflowOptimizer.apiKey": {
+          "type": "string",
+          "default": "",
+          "order": 2,
+          "description": "Paste your local/provider API key."
+        },
+        "workflowOptimizer.enableInlineHelper": {
+          "type": "boolean",
+          "default": true,
+          "order": 3,
+          "description": "Enable the inline AI helper."
+        },
+        "workflowOptimizer.inlineTriggerMode": {
+          "type": "string",
+          "enum": [
+            "AUTO",
+            "MANUAL"
+          ],
+          "enumDescriptions": [
+            "Suggest automatically while typing (after the configured delay).",
+            "Suggest only when triggered explicitly (Trigger Inline Helper command or Alt+\\)."
+          ],
+          "default": "AUTO",
+          "order": 4,
+          "description": "Inline helper trigger."
+        },
+        "workflowOptimizer.inlineDelayMs": {
+          "type": "number",
+          "default": 700,
+          "minimum": 0,
+          "order": 5,
+          "description": "Inline helper delay (in ms, default 700)."
+        },
+        "workflowOptimizer.endpoint": {
+          "type": "string",
+          "default": "",
+          "order": 6,
+          "description": "Advanced: override the provider endpoint URL. Leave empty to use the provider default."
+        },
+        "workflowOptimizer.model": {
+          "type": "string",
+          "default": "",
+          "order": 7,
+          "description": "Override the model identifier (or Copilot model family). Leave empty to use the provider default. Use the \"Workflow Optimizer: Select AI Model\" command to pick from the models your provider currently offers."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --allow-missing-repository --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "^5.6.0"
+  }
+}

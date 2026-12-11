@@ -1,0 +1,42 @@
+body{
+    font-family: Arial, sans-serif;
+    font-size: 20px;
+    font-weight: 500;
+    background-color: #FFFFFF;
+}
+
+.tekst-center{
+    text-align: center;
+}
+
+.split-screen{
+    display: flex;
+}
+
+.naglowek{
+    margin: 10px;
+    padding: 5px;
+}
+
+.prawo{
+    width: 50%;
+    float: left;
+}
+
+.lewo{
+    width: 50%;
+    float: right;
+}
+
+.stopka{
+    margin: 10px;
+    padding: 5px;
+}
+
+#liczba_a{
+
+}
+
+#liczba_b{
+
+}

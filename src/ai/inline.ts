@@ -1,0 +1,74 @@
+import * as vscode from 'vscode';
+import { errorMessage, settings } from '../config';
+import { complete, providerReady } from './client';
+
+const PREFIX_CHARS = 3000;
+const SUFFIX_CHARS = 800;
+const SYSTEM_PROMPT = [
+  'You are an inline code completion engine for HTML, CSS and JavaScript.',
+  'Given the code before and after the cursor, return ONLY the text to insert at the cursor.',
+  'Keep it short (at most a few lines). Do not repeat existing code. No explanations, no markdown, no code fences.',
+  'Return an empty response if no useful completion exists.',
+].join(' ');
+
+function wait(ms: number, token: vscode.CancellationToken): Promise<boolean> {
+  return new Promise(resolve => {
+    if (token.isCancellationRequested) return resolve(false);
+    const timer = setTimeout(() => {
+      sub.dispose();
+      resolve(true);
+    }, ms);
+    const sub = token.onCancellationRequested(() => {
+      clearTimeout(timer);
+      sub.dispose();
+      resolve(false);
+    });
+  });
+}
+
+export class InlineHelper implements vscode.InlineCompletionItemProvider {
+  async provideInlineCompletionItems(
+    doc: vscode.TextDocument,
+    pos: vscode.Position,
+    ctx: vscode.InlineCompletionContext,
+    token: vscode.CancellationToken,
+  ): Promise<vscode.InlineCompletionItem[] | undefined> {
+    const s = settings(doc);
+    if (!s.enable || !s.enableInlineHelper || ctx.selectedCompletionInfo) return undefined;
+    const manual = ctx.triggerKind === vscode.InlineCompletionTriggerKind.Invoke;
+    if (!manual && s.inlineTriggerMode === 'MANUAL') return undefined;
+    if (!providerReady(s)) {
+      if (manual) vscode.window.setStatusBarMessage('Workflow Optimizer: set "workflowOptimizer.apiKey" to use the inline helper.', 4000);
+      return undefined;
+    }
+
+    const line = doc.lineAt(pos.line).text;
+    // Automatic mode only completes at the end of a line to stay unobtrusive.
+    if (!manual && line.slice(pos.character).trim() !== '') return undefined;
+    if (!manual && !(await wait(s.inlineDelayMs, token))) return undefined;
+
+    const offset = doc.offsetAt(pos);
+    const prefix = doc.getText(new vscode.Range(doc.positionAt(Math.max(0, offset - PREFIX_CHARS)), pos));
+    const suffix = doc.getText(new vscode.Range(pos, doc.positionAt(offset + SUFFIX_CHARS)));
+    if (!prefix.trim()) return undefined;
+
+    try {
+      let text = await complete({
+        system: SYSTEM_PROMPT,
+        user: `Language: ${doc.languageId}\n<before_cursor>\n${prefix}\n</before_cursor>\n<after_cursor>\n${suffix}\n</after_cursor>`,
+        maxTokens: 160,
+        temperature: 0.1,
+      }, token);
+      if (token.isCancellationRequested) return undefined;
+      const linePrefix = line.slice(0, pos.character).trimStart();
+      if (linePrefix && text.startsWith(linePrefix)) text = text.slice(linePrefix.length);
+      text = text.replace(/\s+$/, '');
+      return text.trim() ? [new vscode.InlineCompletionItem(text, new vscode.Range(pos, pos))] : undefined;
+    } catch (err) {
+      if (manual && !(err instanceof vscode.CancellationError)) {
+        vscode.window.setStatusBarMessage(`Workflow Optimizer: ${errorMessage(err)}`, 5000);
+      }
+      return undefined;
+    }
+  }
+}
