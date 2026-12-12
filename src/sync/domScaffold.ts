@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
-import { guardedEdit, indentUnit, isEnabled } from '../config';
-import { attrOf, escapeRegExp } from './htmlParse';
+import { guardedEdit, indentUnit, isEnabled, isMarkupLanguage } from '../config';
+import { attrOf, escapeRegExp, maskPhp } from './htmlParse';
 
 const NON_VALUE_TYPES = new Set(['button', 'submit', 'reset', 'image']);
 const INPUT_TAG = /<input\b[^>]*>/gi;
@@ -93,7 +93,8 @@ function scaffoldEdit(doc: vscode.TextDocument, text: string, script: ScriptBloc
 
 /** Generates/updates `function Handler(){ let id = document.getElementById("id").value; }` per inline script. */
 export function computeScaffoldEdits(doc: vscode.TextDocument): vscode.TextEdit[] {
-  const text = doc.getText();
+  // PHP blocks are blanked (same offsets): <script> written in PHP strings is not a page script.
+  const text = maskPhp(doc.getText());
   const unit = indentUnit(doc);
   const edits: vscode.TextEdit[] = [];
   const openTag = /<script\b([^>]*)>/gi;
@@ -118,8 +119,8 @@ export function computeScaffoldEdits(doc: vscode.TextDocument): vscode.TextEdit[
 
 export async function generateDomHandlersCommand(): Promise<void> {
   const editor = vscode.window.activeTextEditor;
-  if (!editor || editor.document.languageId !== 'html') {
-    void vscode.window.showInformationMessage('Open an HTML file to generate DOM handlers.');
+  if (!editor || !isMarkupLanguage(editor.document.languageId)) {
+    void vscode.window.showInformationMessage('Open an HTML or PHP file to generate DOM handlers.');
     return;
   }
   const doc = editor.document;

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
-import { errorMessage, guardedEdit, isApplyingEdit, isEnabled, isHtml } from '../config';
+import { errorMessage, guardedEdit, isApplyingEdit, isEnabled, isPageFile } from '../config';
 import {
-  AttrValue, attrOf, collectAttr, collectClasses, collectIds, cssSelectorClasses, escapeRegExp, isCssIdent, maskNonMarkup, stripCssComments,
+  AttrValue, attrOf, collectClasses, collectIds, cssSelectorClasses, escapeRegExp, isCssIdent, markupAttr, maskNonMarkup, stripCssComments,
 } from './htmlParse';
 
 const DEBOUNCE_MS = 1000;
@@ -76,10 +76,10 @@ export class CssSync implements vscode.Disposable {
   constructor(private readonly log: vscode.LogOutputChannel) {
     this.subscriptions = [
       vscode.workspace.onDidChangeTextDocument(e => {
-        if (e.contentChanges.length && isHtml(e.document) && !isApplyingEdit()) this.schedule(e.document);
+        if (e.contentChanges.length && isPageFile(e.document) && !isApplyingEdit()) this.schedule(e.document);
       }),
       vscode.workspace.onDidSaveTextDocument(d => {
-        if (isHtml(d)) void this.run(d, true);
+        if (isPageFile(d)) void this.run(d, true);
       }),
       vscode.workspace.onDidCloseTextDocument(d => this.cancel(d)),
     ];
@@ -119,7 +119,8 @@ export class CssSync implements vscode.Disposable {
 
   private async sync(doc: vscode.TextDocument, full: boolean): Promise<void> {
     if (doc.isClosed || !isEnabled(doc)) return;
-    const masked = maskNonMarkup(doc.getText());
+    const text = doc.getText();
+    const masked = maskNonMarkup(text);
 
     // While typing, skip attribute values under a cursor so partial names are not appended.
     const cursors = full ? [] : vscode.window.visibleTextEditors
@@ -127,8 +128,9 @@ export class CssSync implements vscode.Disposable {
       .flatMap(e => e.selections.map(s => doc.offsetAt(s.active)));
     const settled = (a: AttrValue): boolean => !cursors.some(o => o >= a.start && o <= a.end);
 
-    const ids = new Set(collectAttr(masked, 'id').filter(settled).map(a => a.value.trim()).filter(isCssIdent));
-    const classes = new Set(collectAttr(masked, 'class').filter(settled).flatMap(a => a.value.split(/\s+/)).filter(isCssIdent));
+    // Includes HTML written in PHP strings; markup inside PHP blocks is skipped (class="<?= $c ?>").
+    const ids = new Set(markupAttr(text, 'id').filter(settled).map(a => a.value.trim()).filter(isCssIdent));
+    const classes = new Set(markupAttr(text, 'class').filter(settled).flatMap(a => a.value.split(/\s+/)).filter(isCssIdent));
     if (!ids.size && !classes.size && !full) return;
 
     const cssUri = await resolveCss(doc, masked);
@@ -164,14 +166,14 @@ export class CssSync implements vscode.Disposable {
     }
   }
 
-  /** Ids and classes from this document plus sibling HTML files, which may share the same stylesheet. */
+  /** Ids and classes from this document plus sibling HTML and PHP files, which may share the same stylesheet. */
   private async siblingHtmlSelectors(doc: vscode.TextDocument): Promise<{ ids: Set<string>; classes: Set<string> }> {
     const ids = collectIds(doc.getText());
     const classes = collectClasses(doc.getText());
     const dir = parentOf(doc.uri);
     const entries = await vscode.workspace.fs.readDirectory(dir).then(e => e, () => [] as [string, vscode.FileType][]);
     for (const [name, type] of entries.slice(0, MAX_SIBLING_FILES)) {
-      if (type !== vscode.FileType.File || !/\.html?$/i.test(name)) continue;
+      if (type !== vscode.FileType.File || !/\.(?:html?|php)$/i.test(name)) continue;
       const uri = vscode.Uri.joinPath(dir, name);
       if (uri.toString() === doc.uri.toString()) continue;
       const text = openDocument(uri)?.getText()

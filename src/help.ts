@@ -44,12 +44,12 @@ const DETAILS: Readonly<Record<string, string>> = {
 };
 
 const TYPING: readonly HelpItem[] = [
-  { label: '@ + Enter', description: 'HTML', detail: 'On an otherwise empty line: insert the HTML5 page template.' },
+  { label: '@ + Enter', description: 'HTML, PHP', detail: 'On an otherwise empty line: insert the HTML5 page template.' },
   { label: '# + Enter', description: 'CSS', detail: 'On an otherwise empty line: insert the CSS base template (also inside an HTML <style> block).' },
-  { label: 'Tag name + Enter', description: 'HTML', detail: 'div, img, input, form, ol, ul, hr, script: insert the snippet; Tab jumps to the next field.' },
-  { label: '>', description: 'HTML', detail: 'Closes the tag you just opened; after <b>, <strong>, <s>, <i> or <u> the text that follows is wrapped.' },
+  { label: 'Tag name + Enter', description: 'HTML, PHP', detail: 'div, img, input, form, ol, ul, hr, script: insert the snippet; Tab jumps to the next field.' },
+  { label: '>', description: 'HTML, PHP', detail: 'Closes the tag you just opened (in PHP files outside <?php … ?>); after <b>, <strong>, <s>, <i> or <u> the text that follows is wrapped.' },
   { label: formatKey('alt+\\'), description: 'Inline helper', detail: 'Show inline suggestions (VS Code built-in); Tab accepts, Esc dismisses.' },
-  { label: IS_MAC ? 'Cmd+S' : 'Ctrl+S', description: 'HTML', detail: 'Save: generates DOM handlers from <input> elements above an inline <script> and syncs ids and classes to CSS.' },
+  { label: IS_MAC ? 'Cmd+S' : 'Ctrl+S', description: 'HTML, PHP', detail: 'Save: generates DOM handlers from <input> elements above an inline <script> and syncs ids and classes to CSS.' },
 ];
 
 const separator = (label: string): HelpItem => ({ label, kind: vscode.QuickPickItemKind.Separator });

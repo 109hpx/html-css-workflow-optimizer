@@ -10,6 +10,11 @@ import { InlinePreview, normalizeEol } from './inlinePreview';
 import { buildContext } from './projectContext';
 import { completeForEnhancer } from './routing';
 
+const PHP_RULES = [
+  'In PHP files keep every <?php … ?> block complete and valid, and keep HTML outside PHP blocks unless it is printed with echo.',
+  'For MySQL use the mysqli extension unless the existing code uses PDO, take table and column names from the provided SQL or code, check query results, escape printed values with htmlspecialchars and close the connection.',
+].join(' ');
+
 const SINGLE_FILE_PROMPT = [
   'You are a precise code refactoring engine.',
   'Rewrite the provided code according to the instruction.',
@@ -17,6 +22,7 @@ const SINGLE_FILE_PROMPT = [
   'no explanations, no markdown, no code fences (```).',
   'Preserve the original language, indentation style and surrounding context compatibility.',
   'No other files can be created: when the instruction needs CSS or JavaScript in an HTML file, put it in <style> and <script> elements inside the returned code.',
+  PHP_RULES,
   'Attachments, if any, are reference material for the task.',
 ].join(' ');
 
@@ -35,6 +41,8 @@ const FOLDER_PROMPT = [
   '- A FILE block replaces the whole file: write its complete content and keep the existing code that should stay.',
   '- Only create or change the files the instruction needs. Preserve indentation style.',
   '- No explanations, no markdown, no code fences.',
+  `- ${PHP_RULES}`,
+  '- PHP runs only in .php files: when the instruction needs PHP and the current file is .html, create the page as a .php file (the complete page) instead of putting PHP in the .html file.',
   'Project files, the current file and attachments follow the instruction as reference.',
 ].join('\n');
 
@@ -248,6 +256,20 @@ async function reviewFiles(req: EnhanceRequest, changes: FileChange[]): Promise<
 }
 
 /** `preset` (e.g. from a keybinding's "args") skips the instruction prompt. */
+const PHP_OPEN = /<\?(?:php\b|=)/i;
+
+/** PHP put in an .html page is sent to the browser as text instead of running: say so before it is applied. */
+function warnPhpInHtml(req: EnhanceRequest, answer: EnhancerAnswer): void {
+  const pages = answer.files.filter(f => /\.html?$/i.test(f.path) && PHP_OPEN.test(f.content)).map(f => path.posix.basename(f.path.replace(/\\/g, '/')));
+  if (/\.html?$/i.test(req.doc.uri.path) && answer.selection !== undefined && PHP_OPEN.test(answer.selection)) {
+    pages.unshift(path.posix.basename(req.doc.uri.path));
+  }
+  if (!pages.length) return;
+  void vscode.window.showWarningMessage(
+    `PHP in ${[...new Set(pages)].join(', ')} will not run: save the page as .php and open it through a PHP server (for example XAMPP's Apache).`,
+  );
+}
+
 export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor) return;
@@ -286,6 +308,7 @@ export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
     if (!result || doc.isClosed) return;
     const { answer, raw } = result;
     rejected = raw;
+    warnPhpInHtml(req, answer);
 
     if (req.folder) {
       const planned = await planChanges(answer, doc, req.original, req.folder);

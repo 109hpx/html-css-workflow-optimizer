@@ -6,7 +6,8 @@ import { attachmentName, attachmentText, attachments } from './attachments';
 import { isInside, relativePath } from './folderAccess';
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '.vscode', 'out', 'dist', 'build', '.next', '.cache', 'coverage', 'vendor']);
-const TEXT_EXT = /\.(html?|css|scss|less|js|mjs|cjs|ts|json|md|txt|svg|xml)$/i;
+const TEXT_EXT = /\.(html?|php|phtml|inc|sql|css|scss|less|js|mjs|cjs|ts|json|md|txt|csv|svg|xml)$/i;
+const PAGE_EXT = /\.(html?|php|phtml)$/i;
 const MAX_TREE_ENTRIES = 300;
 const MAX_TREE_DEPTH = 6;
 
@@ -48,16 +49,19 @@ async function readText(uri: vscode.Uri): Promise<string | undefined> {
   }
 }
 
-/** Stylesheets and scripts an HTML file links, and files a stylesheet imports (local paths only). */
+/** Stylesheets and scripts an HTML or PHP page links, files a PHP page includes, and files a stylesheet imports (local paths only). */
 export function linkedPaths(text: string, languageId: string): string[] {
   const found: string[] = [];
   const add = (p: string): void => {
     const clean = p.trim().split(/[?#]/)[0];
     if (clean && !/^(?:[a-z][\w+.-]*:|\/\/|data:)/i.test(clean)) found.push(clean);
   };
-  if (languageId === 'html') {
+  if (languageId === 'html' || languageId === 'php') {
     for (const m of text.matchAll(/<link\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>/gi)) if (/stylesheet/i.test(m[0])) add(m[1]);
     for (const m of text.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) add(m[1]);
+  }
+  if (languageId === 'php') {
+    for (const m of text.matchAll(/\b(?:include|require)(?:_once)?\s*\(?\s*["']([^"'$]+)["']/gi)) add(m[1]);
   } else if (/css|scss|less/.test(languageId)) {
     for (const m of text.matchAll(/@import\s+(?:url\()?\s*["']?([^"')\s;]+)/gi)) add(m[1]);
   }
@@ -131,10 +135,10 @@ export async function buildContext(
     const docDir = vscode.Uri.joinPath(doc.uri, '..');
     const candidates: vscode.Uri[] = [];
     for (const p of linkedPaths(doc.getText(), doc.languageId)) candidates.push(vscode.Uri.joinPath(docDir, p));
-    // A stylesheet or script: the pages that link it.
+    // A stylesheet, script or included PHP file: the pages that use it.
     if (doc.languageId !== 'html') {
       const base = path.basename(doc.uri.fsPath);
-      for (const rel of tree.filter(t => /\.html?$/i.test(t)).slice(0, 20)) {
+      for (const rel of tree.filter(t => PAGE_EXT.test(t)).slice(0, 20)) {
         const uri = vscode.Uri.joinPath(folder, rel);
         if ((await readText(uri))?.includes(base)) candidates.push(uri);
       }

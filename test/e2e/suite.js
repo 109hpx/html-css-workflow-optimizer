@@ -214,6 +214,46 @@ test('rename: typing a new name fast (all keys at once) still renames the closin
     .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
 });
 
+// ---------- PHP pages ----------
+
+test('PHP: "@" + Enter inserts the page template in the HTML part, not inside <?php ?>', async () => {
+  const ed = await open('tpl.php', '');
+  assert.strictEqual(ed.document.languageId, 'php');
+  await typeText('@');
+  await typeText('\n');
+  await waitFor(() => ed.document.getText().startsWith('<!DOCTYPE html>'), 'HTML template', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText().slice(0, 80))}`); });
+  const code = await open('tpl-code.php', '<?php\n\n');
+  place(code, 1, 0);
+  await typeText('@');
+  await typeText('\n');
+  await sleep(800);
+  assert.ok(!code.document.getText().includes('<!DOCTYPE'), JSON.stringify(code.document.getText()));
+});
+
+test('PHP: tags auto-close in the HTML part, never inside PHP code', async () => {
+  const ed = await open('close.php', '<?php if ($a > 1) { ?>\n\n<?php } ?>\n');
+  place(ed, 1, 0);
+  await typeChars('<section>');
+  await waitFor(() => ed.document.lineAt(1).text === '<section></section>', 'closing tag', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+  const code = await open('arrow.php', '<?php\n\n?>\n');
+  place(code, 1, 0);
+  await typeChars('echo "<b>" . $o->name;');
+  await sleep(800);
+  assert.strictEqual(code.document.lineAt(1).text, 'echo "<b>" . $o->name;');
+});
+
+test('PHP: CSS sync takes classes from the HTML and from echo, nothing from PHP code', async () => {
+  fs.writeFileSync(path.join(ws, 'php.css'), 'body{\n}\n');
+  const ed = await open('sync.php', '<link rel="stylesheet" href="php.css">\n<?php\n$class = "fake";\n?>\n<body>\n\n</body>\n');
+  await ed.edit(b => b.insert(new vscode.Position(5, 0), '<div id="lista" class="<?= $c ?> karta2"></div>\n<?php while ($r = mysqli_fetch_row($q)) { echo "<p class=\'wynik\'>$r[0]</p>"; } ?>'));
+  await ed.document.save();
+  await waitFor(() => ['#lista', '.karta2', '.wynik'].every(s => read('php.css').includes(`${s}{`)), 'rules in php.css')
+    .catch(() => { throw new Error(`php.css is ${JSON.stringify(read('php.css'))}`); });
+  assert.ok(!/fake|\.echo|\.c\{|\$/.test(read('php.css')), read('php.css'));
+});
+
 // ---------- HTML → CSS sync and DOM scaffolding ----------
 
 test('CSS sync: a new id and class are appended to styl.css on save', async () => {
@@ -464,6 +504,28 @@ test('attachments: a PDF and a TXT attached from the Explorer are sent with the 
   const user = requests[0].messages[1].content;
   assert.ok(user.includes('--- ATTACHMENT: brief.pdf ---') && user.includes('Accent colour #ff6600'), user.slice(0, 600));
   assert.ok(user.includes('--- ATTACHMENT: notes.txt ---') && user.includes('Use rounded corners everywhere.'));
+});
+
+test('PHP: Workflow Enhancer gets the PHP rules and reads included files and the .sql file', async () => {
+  fs.writeFileSync(path.join(ws, 'baza.sql'), 'CREATE TABLE produkty (id INT, nazwa TEXT, cena DECIMAL(6,2));');
+  fs.writeFileSync(path.join(ws, 'db.php'), '<?php $conn = mysqli_connect("localhost", "root", "", "sklep"); ?>');
+  await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
+  requests.length = 0;
+  replies.push('<?php\n$q = mysqli_query($conn, "SELECT nazwa, cena FROM produkty");\n?>');
+  const ed = await open('lista.php', '<?php include "db.php"; ?>\n<ul>\n\n</ul>\n');
+  place(ed, 2, 0);
+  await vscode.commands.executeCommand('notifications.clearAll');
+  const done = vscode.commands.executeCommand('workflowOptimizer.enhanceSelection', '@list the products from the database');
+  await afterRequest(1);
+  await sleep(600);
+  await vscode.commands.executeCommand('notifications.clearAll'); // closing the preview restores the original
+  await done;
+  await vscode.commands.executeCommand('workflowOptimizer.revokeFolderAccess');
+  const [system, user] = requests[0].messages.map(m => m.content);
+  assert.ok(system.includes('mysqli') && system.includes('PHP runs only in .php files'), 'PHP rules');
+  assert.ok(user.includes('Language: php'));
+  assert.ok(user.includes('--- FILE: db.php ---\n<?php $conn = mysqli_connect'), 'included file');
+  assert.ok(user.includes('--- FILE: baza.sql ---\nCREATE TABLE produkty'), user.slice(0, 2000));
 });
 
 test('Inline helper in Hybrid mode goes to COP, not to the preferred provider', async () => {

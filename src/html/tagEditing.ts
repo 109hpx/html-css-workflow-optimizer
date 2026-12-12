@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { guardedEdit, isApplyingEdit, isEnabled } from '../config';
+import { guardedEdit, isApplyingEdit, isEnabled, isMarkupLanguage } from '../config';
+import { maskPhp } from '../sync/htmlParse';
 
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 const WRAP_TAGS = new Set(['b', 'strong', 's', 'i', 'u']);
@@ -63,14 +64,14 @@ export class TagEditor implements vscode.Disposable {
   }
 
   private track(doc: vscode.TextDocument): void {
-    if (doc.languageId !== 'html') return;
+    if (!isMarkupLanguage(doc.languageId)) return;
     const text = doc.getText();
     if (text.length <= MAX_TRACKED_LENGTH) this.snapshots.set(doc.uri.toString(), text);
   }
 
   private onChange(e: vscode.TextDocumentChangeEvent): void {
     const doc = e.document;
-    if (doc.languageId !== 'html' || e.contentChanges.length === 0) return;
+    if (!isMarkupLanguage(doc.languageId) || e.contentChanges.length === 0) return;
     const key = doc.uri.toString();
     const previous = this.snapshots.get(key);
     const current = doc.getText();
@@ -99,15 +100,19 @@ export class TagEditor implements vscode.Disposable {
     if (!ownEditor || ownEditor.selections.length !== 1) return;
 
     const change = e.contentChanges[0];
+    // In PHP files only the HTML counts: PHP blocks are blanked (same offsets), so "$a->b" or "?>" never close a tag.
+    const php = doc.languageId === 'php';
     if (change.text === '>' && change.rangeLength === 0) {
-      void this.autoClose(ownEditor, change.rangeOffset + 1, current, doc.version);
+      const offset = change.rangeOffset + 1;
+      const head = php ? maskPhp(current.slice(0, offset)) : current.slice(Math.max(0, offset - 4000), offset);
+      void this.autoClose(ownEditor, offset, head.slice(-4000), doc.version);
     } else {
-      this.mirrorRename(ownEditor, change, previous, current);
+      this.mirrorRename(ownEditor, change, php ? maskPhp(previous) : previous);
     }
   }
 
-  private async autoClose(editor: vscode.TextEditor, offset: number, text: string, version: number): Promise<void> {
-    const head = text.slice(Math.max(0, offset - 4000), offset);
+  /** `head`: the text just before `offset`, ending with the typed ">". */
+  private async autoClose(editor: vscode.TextEditor, offset: number, head: string, version: number): Promise<void> {
     const lt = head.lastIndexOf('<');
     const match = lt < 0 ? null : OPEN_TAG_AT_END.exec(head.slice(lt));
     if (!match) return;
@@ -134,7 +139,7 @@ export class TagEditor implements vscode.Disposable {
     }
   }
 
-  private mirrorRename(editor: vscode.TextEditor, change: vscode.TextDocumentContentChangeEvent, old: string, text: string): void {
+  private mirrorRename(editor: vscode.TextEditor, change: vscode.TextDocumentContentChangeEvent, old: string): void {
     const key = editor.document.uri.toString();
     if (this.link?.uri === key && this.followLink(this.link, change)) {
       void this.syncLink(editor);

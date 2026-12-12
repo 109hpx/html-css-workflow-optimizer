@@ -7,7 +7,8 @@ import { KeyFieldSync, initCredentials } from './ai/credentials';
 import { registerProposalProvider } from './ai/fileChanges';
 import { disposeFolderAccess, folderAccessCommand, revokeFolder } from './ai/folderAccess';
 import { clearApiKeyCommand, setApiKeyCommand, verifyKey } from './ai/keyCommands';
-import { errorMessage, isEnabled, isHtml } from './config';
+import { errorMessage, isEnabled, isMarkupLanguage, isPageFile } from './config';
+import { PhpSetup } from './phpSetup';
 import { migrateSettings } from './migrate';
 import { showShortcutsCommand } from './help';
 import { StatusBar, enhancerMenuCommand, inlineHelperMenuCommand } from './statusBar';
@@ -27,19 +28,20 @@ export function activate(context: vscode.ExtensionContext): void {
     new TagEditor(),
     new TemplateOnEnter(),
     new StatusBar(),
+    new PhpSetup(log),
     new KeyFieldSync(verifyKey, log),
     disposeFolderAccess(),
     registerProposalProvider(),
     disposeAttachments(),
-    vscode.languages.registerCompletionItemProvider({ language: 'html' }, new HtmlCompletionProvider(), '@', '<'),
+    vscode.languages.registerCompletionItemProvider([{ language: 'html' }, { language: 'php' }], new HtmlCompletionProvider(), '@', '<'),
     vscode.languages.registerCompletionItemProvider({ language: 'css' }, new CssCompletionProvider(), '#'),
     vscode.languages.registerInlineCompletionItemProvider(
-      [{ language: 'html' }, { language: 'css' }, { language: 'javascript' }],
+      [{ language: 'html' }, { language: 'php' }, { language: 'css' }, { language: 'javascript' }],
       new InlineHelper(),
     ),
     // DOM scaffolding is folded into the save itself, so the saved file never ends up dirty again.
     vscode.workspace.onWillSaveTextDocument(e => {
-      if (e.document.languageId !== 'html' || !isEnabled(e.document)) return;
+      if (!isMarkupLanguage(e.document.languageId) || !isEnabled(e.document)) return;
       try {
         const edits = computeScaffoldEdits(e.document);
         if (edits.length) e.waitUntil(Promise.resolve(edits));
@@ -62,8 +64,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('workflowOptimizer.generateDomHandlers', generateDomHandlersCommand),
     vscode.commands.registerCommand('workflowOptimizer.syncCss', async () => {
       const doc = vscode.window.activeTextEditor?.document;
-      if (!doc || !isHtml(doc)) {
-        void vscode.window.showInformationMessage('Open a saved HTML file to sync its selectors to CSS.');
+      if (!doc || !isPageFile(doc)) {
+        void vscode.window.showInformationMessage('Open a saved HTML or PHP file to sync its selectors to CSS.');
         return;
       }
       if (!isEnabled(doc)) {

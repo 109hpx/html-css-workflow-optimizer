@@ -1,6 +1,6 @@
 # HTML & CSS Workflow Optimizer
 
-Lightweight productivity extension that removes repetitive HTML/CSS boilerplate and keeps your front-end files in sync.
+Lightweight productivity extension that removes repetitive HTML/CSS boilerplate and keeps your front-end files in sync, in HTML and PHP pages.
 
 ## Features
 
@@ -11,6 +11,7 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
 - **DOM scaffolding** – on save, generates `function Handler(){ let id = document.getElementById("id").value; }` from `<input>` elements above an inline `<script>`.
 - **Workflow Enhancer** – select code (or place the cursor where new code should go), press `Ctrl+Shift+Alt+R`, type `@instruction`, then choose **Preview** or **Dismiss**. Preview puts the proposal in the editor, highlighted (hover it to see the original), and asks again: **Apply** keeps it, **Redo** restores the original and asks for a new attempt with the same instruction. Closing the notification restores the original. If a request fails, **Retry** sends it again (plus **Set API Key** or **Select Model** when the error points there).
 - **Project files and attachments** – with folder access, Workflow Enhancer reads the files in that folder, creates new CSS and JavaScript files and updates existing ones; all changes are reviewed before anything is written. PDF and text files can be attached as extra context. See [Files and context](#files-and-context).
+- **PHP pages** – templates, tag snippets, smart tagging, CSS sync, DOM scaffolding and the inline helper also work in `.php` files, in the HTML outside `<?php … ?>`. See [PHP pages](#php-pages).
 - **Inline helper** – optional inline suggestions (`AUTO` or `MANUAL`), also while the suggestion list is open. It has its own switch and works whether or not Workflow Enhancer is enabled.
 - **Status bar** – `$(remote-explorer)` opens the Workflow Enhancer menu (status, mode, provider, folder access, attachments, API key); `$(code)` opens the Inline Helper menu (enable, trigger mode, delay). Toggles change in place.
 
@@ -47,6 +48,18 @@ With folder access, each request includes the list of project files, the current
 **Attachments.** Attach PDF and text files (`.txt`, `.md`, `.csv`, `.json`, `.html`, `.css`, `.js`, …) with the paperclip button in the instruction box, the Workflow Enhancer menu (**Attachments**), **Workflow Optimizer: Attach Files to Workflow Enhancer**, or by right-clicking files in the Explorer. They are sent with every request until removed (**Remove Workflow Enhancer Attachments**) or VS Code is closed. PDF text is read locally with Mozilla PDF.js; scanned PDFs contain only images and have no text to read.
 
 **Context Limit.** `workflowOptimizer.contextLimit` caps the characters of project files and attachments sent with a request (default 20,000 ≈ 5,000 tokens). Raise it for larger projects; lower it if a provider rejects requests as too large (GQ's free tier has small per-minute token limits). The instruction and the selected code are always sent. Within the limit come the file list, the current file, then attachments, then other project files; whatever no longer fits is cut or left out, with a warning for attachments.
+
+## PHP pages
+
+In `.php` files the extension works on the HTML part and leaves PHP code alone: `@` + Enter, tag snippets and auto-closing do nothing inside `<?php … ?>` (so `$a->b` or `@` stay as typed), and CSS sync reads ids and classes from the HTML and from HTML printed by PHP (`echo "<p class='total'>"`), never from PHP code.
+
+Workflow Enhancer knows PHP: it keeps `<?php … ?>` blocks valid, uses mysqli for MySQL unless the code uses PDO, and with folder access reads `.php` files (included ones first) and `.sql` files, so table and column names come from your database dump. `.php` and `.sql` files can also be attached. If an answer puts PHP into an `.html` file, a warning says that it will not run there.
+
+**No other extension is needed**, but PHP itself must be installed:
+
+- VS Code checks PHP files with a PHP executable. Without one it shows *"Cannot validate since a PHP installation could not be found"*. Install PHP (for example with XAMPP, which also gives Apache and MySQL). XAMPP does not add PHP to PATH: when a `.php` file is opened, this extension finds `C:\xampp\php\php.exe` and offers to set `php.validate.executablePath` (**Use It**). You can also set it yourself, or turn the check off with `"php.validate.enable": false`.
+- PHP runs only on a server: put the project in `C:\xampp\htdocs`, start Apache (and MySQL) in the XAMPP Control Panel and open `http://localhost/<folder>/index.php`. Opening the file directly or with a static preview shows the PHP code instead of running it.
+- For richer PHP IntelliSense, an extension such as PHP Intelephense is optional.
 
 ## Providers and Enhancer Mode
 

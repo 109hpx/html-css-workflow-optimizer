@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { guardedEdit, isApplyingEdit, isEnabled } from '../config';
+import { insidePhp, maskPhp } from '../sync/htmlParse';
 import { CSS_TEMPLATE, HTML_TEMPLATE, TAG_SNIPPETS } from './templates';
 
 /** Offers a boilerplate when the trigger char is the only content of the line ("@" / "#" + Enter). */
@@ -26,10 +27,14 @@ const insideEmbeddedBlock = (before: string): boolean => insideBlock(before, 'sc
 export class HtmlCompletionProvider implements vscode.CompletionItemProvider {
   provideCompletionItems(doc: vscode.TextDocument, pos: vscode.Position): vscode.CompletionItem[] | undefined {
     if (!isEnabled(doc)) return undefined;
+    let before = doc.getText(new vscode.Range(new vscode.Position(0, 0), pos));
+    if (doc.languageId === 'php') {
+      // Inside PHP code "@" and "<" are operators, not markup.
+      if (insidePhp(before)) return undefined;
+      before = maskPhp(before);
+    }
     const template = templateItem(doc, pos, '@', 'HTML5 page template', HTML_TEMPLATE);
     if (template) return template;
-
-    const before = doc.getText(new vscode.Range(new vscode.Position(0, 0), pos));
     if (insideEmbeddedBlock(before)) return undefined;
 
     // Current word, optionally including a leading "<".
@@ -62,7 +67,12 @@ export class CssCompletionProvider implements vscode.CompletionItemProvider {
 /** Which template a lone trigger character stands for at this point of the document, if any. */
 function templateFor(doc: vscode.TextDocument, trigger: string, before: string): string | undefined {
   if (doc.languageId === 'css') return trigger === '#' ? CSS_TEMPLATE : undefined;
-  if (doc.languageId !== 'html') return undefined;
+  if (doc.languageId === 'php') {
+    if (insidePhp(before)) return undefined;
+    before = maskPhp(before);
+  } else if (doc.languageId !== 'html') {
+    return undefined;
+  }
   if (trigger === '#') return insideBlock(before, 'style') ? CSS_TEMPLATE : undefined;
   return trigger === '@' && !insideEmbeddedBlock(before) ? HTML_TEMPLATE : undefined;
 }

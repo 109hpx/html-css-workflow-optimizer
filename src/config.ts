@@ -81,8 +81,13 @@ export async function updateSetting(key: string, value: unknown): Promise<void> 
 export const setProvider = (value: AiProvider): Promise<void> => updateSetting(PROVIDER_KEY, PROVIDER_LABELS[value]);
 export const setMode = (value: EnhancerMode): Promise<void> => updateSetting('enhancerMode', value);
 
-export const isHtml = (doc: vscode.TextDocument): boolean =>
-  doc.languageId === 'html' && ['file', 'vscode-remote'].includes(doc.uri.scheme);
+/** Languages whose files are HTML pages: plain HTML, and PHP (HTML with PHP blocks). */
+export const MARKUP_LANGUAGES = ['html', 'php'];
+export const isMarkupLanguage = (languageId: string): boolean => MARKUP_LANGUAGES.includes(languageId);
+
+/** A saved HTML or PHP page (CSS sync needs a folder on disk). */
+export const isPageFile = (doc: vscode.TextDocument): boolean =>
+  isMarkupLanguage(doc.languageId) && ['file', 'vscode-remote'].includes(doc.uri.scheme);
 
 // Re-entrancy guard: counter-backed so overlapping programmatic edits cannot reset it early.
 let editDepth = 0;

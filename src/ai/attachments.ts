@@ -11,7 +11,7 @@ export const attachments = (): readonly vscode.Uri[] => attached;
 export const attachmentName = (uri: vscode.Uri): string => path.basename(uri.fsPath);
 
 export const ATTACHMENT_FILTERS: Record<string, string[]> = {
-  'Documents and code': ['pdf', 'txt', 'md', 'html', 'htm', 'css', 'scss', 'js', 'ts', 'json', 'csv', 'xml', 'svg'],
+  'Documents and code': ['pdf', 'txt', 'md', 'html', 'htm', 'php', 'sql', 'css', 'scss', 'js', 'ts', 'json', 'csv', 'xml', 'svg'],
   'All files': ['*'],
 };
 

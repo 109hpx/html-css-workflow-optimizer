@@ -34,6 +34,8 @@ fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({
   // A new profile opens the chat view, whose input can take the focus away from the editor being typed into.
   'workbench.secondarySideBar.defaultVisibility': 'hidden',
   'chat.disableAIFeatures': true,
+  // Without PHP installed, VS Code's own PHP validation would show "PHP installation could not be found" errors.
+  'php.validate.enable': false,
   // 0.5.0 settings: the suite checks that activation moves them to the 0.6.0 ones. The key is a dummy.
   'workflowOptimizer.inlineProvider': 'groq',
   'workflowOptimizer.endpoint': 'http://localhost:1234/v1/chat/completions',
