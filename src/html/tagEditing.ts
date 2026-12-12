@@ -11,10 +11,13 @@ const OPEN_TAG_AT_END = /^<([a-zA-Z][\w:-]*)(?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"
 // Any start/end tag; groups: 1 = "/" for end tags, 2 = name, 3 = "/" for self-closing.
 const ANY_TAG = /<(\/?)([a-zA-Z][\w:-]*)[^<>]*?(\/?)>/g;
 
-interface PendingLink {
+/** An opening-tag name being edited and the closing-tag name that must follow it (offsets in the live text). */
+interface RenameLink {
   uri: string;
   openStart: number;
+  openEnd: number;
   closeStart: number;
+  closeName: string;
 }
 
 /** Offset of the name of the end tag matching an open tag whose name ends at `from`. */
@@ -42,7 +45,8 @@ function findClosingName(text: string, from: number, name: string): number | und
 export class TagEditor implements vscode.Disposable {
   private readonly snapshots = new Map<string, string>();
   private readonly subscriptions: vscode.Disposable[];
-  private pending: PendingLink | undefined;
+  private link: RenameLink | undefined;
+  private syncing = false;
 
   constructor() {
     vscode.workspace.textDocuments.forEach(d => this.track(d));
@@ -76,15 +80,29 @@ export class TagEditor implements vscode.Disposable {
     }
     this.snapshots.set(key, current);
 
-    if (previous === undefined || isApplyingEdit() || e.reason !== undefined || e.contentChanges.length !== 1 || !isEnabled(doc)) return;
+    if (previous === undefined) return;
     const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.uri.toString() !== key || editor.selections.length !== 1) return;
+    const ownEditor = editor?.document.uri.toString() === key ? editor : undefined;
+    if (isApplyingEdit()) {
+      // While one of our edits is in flight the user may keep typing. Our edits never touch the linked
+      // opening name, so a change there is the user's and the link must follow it.
+      const link = this.link;
+      if (ownEditor && link?.uri === key && e.contentChanges.length === 1 && this.followLink(link, e.contentChanges[0])) {
+        void this.syncLink(ownEditor);
+      }
+      return;
+    }
+    if (e.reason !== undefined || e.contentChanges.length !== 1 || !isEnabled(doc)) {
+      this.link = undefined;
+      return;
+    }
+    if (!ownEditor || ownEditor.selections.length !== 1) return;
 
     const change = e.contentChanges[0];
     if (change.text === '>' && change.rangeLength === 0) {
-      void this.autoClose(editor, change.rangeOffset + 1, current, doc.version);
+      void this.autoClose(ownEditor, change.rangeOffset + 1, current, doc.version);
     } else {
-      this.mirrorRename(editor, change, previous, current);
+      this.mirrorRename(ownEditor, change, previous, current);
     }
   }
 
@@ -117,11 +135,15 @@ export class TagEditor implements vscode.Disposable {
   }
 
   private mirrorRename(editor: vscode.TextEditor, change: vscode.TextDocumentContentChangeEvent, old: string, text: string): void {
-    const { rangeOffset: off, rangeLength: len, text: inserted } = change;
-    if (!NAME_ONLY.test(inserted) || !NAME_ONLY.test(old.slice(off, off + len))) {
-      this.pending = undefined;
+    const key = editor.document.uri.toString();
+    if (this.link?.uri === key && this.followLink(this.link, change)) {
+      void this.syncLink(editor);
       return;
     }
+    this.link = undefined;
+
+    const { rangeOffset: off, rangeLength: len, text: inserted } = change;
+    if (!NAME_ONLY.test(inserted) || !NAME_ONLY.test(old.slice(off, off + len))) return;
 
     // Expand the edited range to the full tag name in the old text; it must directly follow "<".
     let start = off;
@@ -130,25 +152,57 @@ export class TagEditor implements vscode.Disposable {
     while (end < old.length && NAME_CHAR.test(old[end])) end++;
     if (start === 0 || old[start - 1] !== '<' || !/^[^<>]*>/.test(old.slice(end, end + 4000))) return;
 
-    const key = editor.document.uri.toString();
     const oldName = old.slice(start, end);
+    if (!oldName || VOID_TAGS.has(oldName.toLowerCase())) return;
+    const closeStart = findClosingName(old, end, oldName);
+    if (closeStart === undefined) return;
     const delta = inserted.length - len;
-    const newName = text.slice(start, end + delta);
+    this.link = { uri: key, openStart: start, openEnd: end + delta, closeStart: closeStart + delta, closeName: oldName };
+    void this.syncLink(editor);
+  }
 
-    let closeStart: number | undefined;
-    if (oldName) {
-      if (!VOID_TAGS.has(oldName.toLowerCase())) closeStart = findClosingName(old, end, oldName);
-    } else if (this.pending?.uri === key && this.pending.openStart === start && old.startsWith('</>', this.pending.closeStart - 2)) {
-      closeStart = this.pending.closeStart;
+  /** Moves the link along with a user edit; false when the edit is not a change of the linked opening name. */
+  private followLink(link: RenameLink, change: vscode.TextDocumentContentChangeEvent): boolean {
+    const { rangeOffset: off, rangeLength: len, text: inserted } = change;
+    const delta = inserted.length - len;
+    if (off >= link.openStart && off + len <= link.openEnd && NAME_ONLY.test(inserted)) {
+      link.openEnd += delta;
+      link.closeStart += delta;
+      return true;
     }
-    this.pending = undefined;
-    if (closeStart === undefined || newName === oldName) return;
+    return false;
+  }
 
-    const doc = editor.document;
-    const target = closeStart + delta;
-    const range = new vscode.Range(doc.positionAt(target), doc.positionAt(target + oldName.length));
-    // An emptied name leaves "</>" behind; remember where it is so the next keystroke can refill it.
-    if (!newName) this.pending = { uri: key, openStart: start, closeStart: target };
-    void guardedEdit(() => editor.edit(b => b.replace(range, newName), { undoStopBefore: false, undoStopAfter: false }));
+  /**
+   * Makes the closing name equal the opening name. Edits are rejected when the user typed in between,
+   * so it re-reads the document and tries again until both names match.
+   */
+  private async syncLink(editor: vscode.TextEditor): Promise<void> {
+    if (this.syncing) return;
+    this.syncing = true;
+    try {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const link = this.link;
+        const doc = editor.document;
+        if (!link || doc.isClosed || doc.uri.toString() !== link.uri) return;
+        const text = doc.getText();
+        const name = text.slice(link.openStart, link.openEnd);
+        const closeEnd = link.closeStart + link.closeName.length;
+        const closeIntact = text.slice(link.closeStart - 2, link.closeStart) === '</'
+          && text.slice(link.closeStart, closeEnd) === link.closeName
+          && /^[\s>]/.test(text.slice(closeEnd, closeEnd + 1));
+        if (!NAME_ONLY.test(name) || !closeIntact) {
+          this.link = undefined;
+          return;
+        }
+        if (name === link.closeName) return;
+        const range = new vscode.Range(doc.positionAt(link.closeStart), doc.positionAt(closeEnd));
+        const applied = await guardedEdit(() => editor.edit(b => b.replace(range, name), { undoStopBefore: false, undoStopAfter: false }));
+        if (applied && this.link === link) link.closeName = name;
+        else if (!applied) await new Promise(r => setTimeout(r, 15));
+      }
+    } finally {
+      this.syncing = false;
+    }
   }
 }

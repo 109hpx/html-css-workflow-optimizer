@@ -35,7 +35,7 @@ export class InlineHelper implements vscode.InlineCompletionItemProvider {
     token: vscode.CancellationToken,
   ): Promise<vscode.InlineCompletionItem[] | undefined> {
     const s = settings(doc);
-    if (!s.enable || !s.enableInlineHelper || ctx.selectedCompletionInfo) return undefined;
+    if (!s.enable || !s.enableInlineHelper) return undefined;
     const manual = ctx.triggerKind === vscode.InlineCompletionTriggerKind.Invoke;
     if (!manual && s.inlineTriggerMode === 'MANUAL') return undefined;
     if (!providerReady(await effectiveSettings(doc))) {
@@ -48,8 +48,13 @@ export class InlineHelper implements vscode.InlineCompletionItemProvider {
     if (!manual && line.slice(pos.character).trim() !== '') return undefined;
     if (!manual && !(await wait(s.inlineDelayMs, token))) return undefined;
 
+    // With the suggestion list open, VS Code only shows inline text that continues the selected item,
+    // so complete as if that item were already inserted and return it together with the continuation.
+    const selected = ctx.selectedCompletionInfo;
+    const replaceFrom = selected?.range.start ?? pos;
+    const chosen = selected?.text ?? '';
     const offset = doc.offsetAt(pos);
-    const prefix = doc.getText(new vscode.Range(doc.positionAt(Math.max(0, offset - PREFIX_CHARS)), pos));
+    const prefix = doc.getText(new vscode.Range(doc.positionAt(Math.max(0, doc.offsetAt(replaceFrom) - PREFIX_CHARS)), replaceFrom)) + chosen;
     const suffix = doc.getText(new vscode.Range(pos, doc.positionAt(offset + SUFFIX_CHARS)));
     if (!prefix.trim()) return undefined;
 
@@ -61,10 +66,11 @@ export class InlineHelper implements vscode.InlineCompletionItemProvider {
         temperature: 0.1,
       }, token);
       if (token.isCancellationRequested) return undefined;
-      const linePrefix = line.slice(0, pos.character).trimStart();
+      const linePrefix = (line.slice(0, replaceFrom.character) + chosen).trimStart();
       if (linePrefix && text.startsWith(linePrefix)) text = text.slice(linePrefix.length);
       text = text.replace(/\s+$/, '');
-      return text.trim() ? [new vscode.InlineCompletionItem(text, new vscode.Range(pos, pos))] : undefined;
+      if (!text.trim()) return undefined;
+      return [new vscode.InlineCompletionItem(chosen + text, selected?.range ?? new vscode.Range(pos, pos))];
     } catch (err) {
       if (manual && !(err instanceof vscode.CancellationError)) {
         vscode.window.setStatusBarMessage(`Workflow Optimizer: ${errorMessage(err)}`, 5000);

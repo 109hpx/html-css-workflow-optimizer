@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { errorMessage, isEnabled } from '../config';
+import { errorMessage, isEnabled, settings, updateSetting } from '../config';
 import { AiError, complete } from './client';
 import { InlinePreview, normalizeEol } from './inlinePreview';
 
@@ -58,12 +58,19 @@ async function requestRefactor(doc: vscode.TextDocument, instruction: string, or
   }
 }
 
-export async function enhanceSelectionCommand(): Promise<void> {
+/** `preset` (e.g. from a keybinding's "args") skips the instruction prompt. */
+export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor) return;
   const doc = editor.document;
   if (!isEnabled(doc)) {
     void vscode.window.showWarningMessage('HTML & CSS Workflow Optimizer is disabled (workflowOptimizer.enable).');
+    return;
+  }
+  if (!settings(doc).enableEnhancer) {
+    if ((await vscode.window.showWarningMessage('Workflow Enhancer is disabled.', 'Enable')) === 'Enable') {
+      await updateSetting('enableEnhancer', true);
+    }
     return;
   }
   // Only one preview at a time: discard an unfinished one before reading the selection.
@@ -77,7 +84,7 @@ export async function enhanceSelectionCommand(): Promise<void> {
   }
   const original = doc.getText(selection);
 
-  const input = await vscode.window.showInputBox({
+  const input = typeof preset === 'string' && preset.replace(/^\s*@/, '').trim() ? preset : await vscode.window.showInputBox({
     title: 'Workflow Enhancer',
     prompt: 'Describe the change to apply to the selected code.',
     placeHolder: '@convert this layout to flexbox',

@@ -1,0 +1,197 @@
+import * as vscode from 'vscode';
+import { AiProvider, isEnabled, setProvider, settings, updateSetting } from './config';
+import { defaultModel } from './ai/client';
+import { PROVIDER_LABELS, effectiveSettings } from './ai/credentials';
+
+const PROVIDERS: readonly AiProvider[] = ['gemini-3.5-flash', 'groq', 'copilot', 'local'];
+const DIMMED = new vscode.ThemeColor('disabledForeground');
+
+interface MenuItem extends vscode.QuickPickItem {
+  /** Changes a value in place; the menu stays open and is redrawn. */
+  toggle?: () => Promise<void>;
+  /** Opens another picker or command; the menu closes first and reopens afterwards unless `close` is set. */
+  open?: () => Thenable<unknown>;
+  close?: boolean;
+}
+
+const onOff = (on: boolean): string => (on ? 'On' : 'Off');
+const stateIcon = (on: boolean): string => (on ? '$(pass-filled)' : '$(circle-slash)');
+const separator = (label: string): MenuItem => ({ label, kind: vscode.QuickPickItemKind.Separator });
+
+async function keyState(provider: AiProvider): Promise<string> {
+  if (provider === 'copilot') return 'no API key needed';
+  if (provider === 'local') return 'API key optional';
+  return (await effectiveSettings(undefined, provider)).apiKey ? 'API key stored' : '$(warning) no API key';
+}
+
+/** A settings menu that stays open while values are toggled. */
+function showMenu(title: string, build: () => Promise<MenuItem[]>): Promise<void> {
+  const qp = vscode.window.createQuickPick<MenuItem>();
+  qp.title = title;
+  qp.placeholder = 'Pick a setting to change it';
+  let pending: MenuItem | undefined;
+  let busy = false;
+
+  const render = async (keepLabelPrefix?: string): Promise<void> => {
+    qp.items = await build();
+    const again = keepLabelPrefix && qp.items.find(i => i.label.includes(keepLabelPrefix));
+    if (again) qp.activeItems = [again];
+  };
+
+  return new Promise<void>(resolve => {
+    qp.onDidAccept(async () => {
+      const item = qp.selectedItems[0] ?? qp.activeItems[0];
+      if (!item || busy) return;
+      if (item.toggle) {
+        busy = true;
+        qp.busy = true;
+        try {
+          await item.toggle();
+          await render(item.label.replace(/^\$\([\w-]+\)\s*/, '').split(':')[0]);
+        } finally {
+          busy = false;
+          qp.busy = false;
+        }
+      } else if (item.open) {
+        pending = item;
+        qp.hide();
+      }
+    });
+    qp.onDidHide(async () => {
+      qp.dispose();
+      const item = pending;
+      if (item?.open) {
+        await item.open();
+        if (!item.close) await showMenu(title, build);
+      }
+      resolve();
+    });
+    void render().then(() => qp.show());
+  });
+}
+
+async function pickProvider(): Promise<void> {
+  const current = settings().aiProvider;
+  const items = await Promise.all(PROVIDERS.map(async p => ({
+    label: PROVIDER_LABELS[p],
+    description: p === current ? 'current' : undefined,
+    detail: await keyState(p),
+    provider: p,
+  })));
+  const picked = await vscode.window.showQuickPick(items, { title: 'Workflow Enhancer: Provider', placeHolder: `Current: ${PROVIDER_LABELS[current]}` });
+  if (picked && picked.provider !== current) await setProvider(picked.provider);
+}
+
+async function enhancerItems(): Promise<MenuItem[]> {
+  const s = await effectiveSettings();
+  return [
+    separator('Workflow Enhancer'),
+    {
+      label: `${stateIcon(s.enableEnhancer)} Status: ${s.enableEnhancer ? 'Enabled' : 'Disabled'}`,
+      description: s.enableEnhancer ? 'pick to disable' : 'pick to enable',
+      toggle: () => updateSetting('enableEnhancer', !s.enableEnhancer),
+    },
+    {
+      label: `$(server) Provider: ${PROVIDER_LABELS[s.aiProvider]}`,
+      description: await keyState(s.aiProvider),
+      open: pickProvider,
+    },
+    separator('Settings'),
+    {
+      label: `$(symbol-property) Model: ${s.model || defaultModel(s)}`,
+      description: s.model ? undefined : 'provider default',
+      open: () => vscode.commands.executeCommand('workflowOptimizer.selectModel'),
+    },
+    { label: '$(key) Set API Key…', open: () => vscode.commands.executeCommand('workflowOptimizer.setApiKey'), close: true },
+  ];
+}
+
+async function promptDelay(): Promise<void> {
+  const current = settings().inlineDelayMs;
+  const input = await vscode.window.showInputBox({
+    title: 'Inline Helper: Trigger delay (ms)',
+    prompt: 'How long to wait after typing stops before an automatic suggestion is requested.',
+    value: String(current),
+    validateInput: v => (/^\s*\d{1,5}\s*$/.test(v) ? undefined : 'Enter a whole number of milliseconds (0–99999).'),
+  });
+  if (input !== undefined && Number(input) !== current) await updateSetting('inlineDelayMs', Number(input));
+}
+
+async function inlineItems(): Promise<MenuItem[]> {
+  const s = settings();
+  const auto = s.inlineTriggerMode === 'AUTO';
+  return [
+    separator('Inline Helper'),
+    {
+      label: `${stateIcon(s.enableInlineHelper)} Enable inline helper: ${onOff(s.enableInlineHelper)}`,
+      description: s.enableInlineHelper ? 'pick to turn off' : 'pick to turn on',
+      toggle: () => updateSetting('enableInlineHelper', !s.enableInlineHelper),
+    },
+    {
+      label: `$(zap) Trigger inline helper: ${s.inlineTriggerMode}`,
+      description: auto ? 'suggests while typing · pick for MANUAL' : 'only on request · pick for AUTO',
+      toggle: () => updateSetting('inlineTriggerMode', auto ? 'MANUAL' : 'AUTO'),
+    },
+    {
+      label: `$(clock) Trigger delay (ms): ${s.inlineDelayMs}`,
+      description: auto ? 'pick to change' : 'used in AUTO mode only',
+      open: promptDelay,
+    },
+  ];
+}
+
+function disabledWarning(): boolean {
+  if (isEnabled()) return false;
+  void vscode.window.showWarningMessage('HTML & CSS Workflow Optimizer is disabled (workflowOptimizer.enable).');
+  return true;
+}
+
+export const enhancerMenuCommand = (): Promise<void> | undefined =>
+  disabledWarning() ? undefined : showMenu('Workflow Enhancer', enhancerItems);
+
+export const inlineHelperMenuCommand = (): Promise<void> | undefined =>
+  disabledWarning() ? undefined : showMenu('Inline Helper', inlineItems);
+
+/** Two status bar icons that open the menus above; hidden while the extension is disabled. */
+export class StatusBar implements vscode.Disposable {
+  private readonly enhancer = vscode.window.createStatusBarItem('workflowOptimizer.enhancer', vscode.StatusBarAlignment.Right, 100);
+  private readonly inline = vscode.window.createStatusBarItem('workflowOptimizer.inlineHelper', vscode.StatusBarAlignment.Right, 99.9);
+  private readonly subscriptions: vscode.Disposable[];
+
+  constructor() {
+    this.enhancer.name = 'Workflow Enhancer';
+    this.enhancer.text = '$(remote-explorer)';
+    this.enhancer.command = 'workflowOptimizer.enhancerMenu';
+    this.inline.name = 'Inline Helper';
+    this.inline.text = '$(code)';
+    this.inline.command = 'workflowOptimizer.inlineHelperMenu';
+    this.subscriptions = [
+      this.enhancer,
+      this.inline,
+      vscode.workspace.onDidChangeConfiguration(e => {
+        if (e.affectsConfiguration('workflowOptimizer')) this.refresh();
+      }),
+    ];
+    this.refresh();
+  }
+
+  refresh(): void {
+    const s = settings();
+    if (!s.enable) {
+      this.enhancer.hide();
+      this.inline.hide();
+      return;
+    }
+    this.enhancer.tooltip = `Workflow Enhancer: ${s.enableEnhancer ? 'Enabled' : 'Disabled'}\nProvider: ${PROVIDER_LABELS[s.aiProvider]}`;
+    this.enhancer.color = s.enableEnhancer ? undefined : DIMMED;
+    this.inline.tooltip = `Inline helper: ${onOff(s.enableInlineHelper)}\nTrigger: ${s.inlineTriggerMode} · ${s.inlineDelayMs} ms`;
+    this.inline.color = s.enableInlineHelper ? undefined : DIMMED;
+    this.enhancer.show();
+    this.inline.show();
+  }
+
+  dispose(): void {
+    for (const d of this.subscriptions) d.dispose();
+  }
+}
+

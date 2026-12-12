@@ -1,0 +1,379 @@
+// End-to-end checks that run inside a real VS Code window (see run.js). Every feature is driven the way a user
+// would: typing, suggestions, saving, status bar menus and notification buttons. Providers are faked by a local server.
+const assert = require('assert');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const vscode = require('vscode');
+
+const RESULTS = process.env.WFO_E2E_RESULTS;
+const Global = vscode.ConfigurationTarget.Global;
+const say = line => {
+  console.log(line);
+  if (RESULTS) fs.appendFileSync(RESULTS, `${line}\n`);
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function waitFor(check, what, ms = 6000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(50);
+  }
+}
+
+let ws;
+const cfg = () => vscode.workspace.getConfiguration('workflowOptimizer');
+const set = (key, value) => cfg().update(key, value, Global);
+const typeText = text => vscode.commands.executeCommand('type', { text });
+async function typeChars(text) {
+  for (const ch of text) {
+    await typeText(ch);
+    await sleep(30);
+  }
+}
+async function open(name, content) {
+  const file = path.join(ws, name);
+  fs.writeFileSync(file, content);
+  const doc = await vscode.workspace.openTextDocument(file);
+  return vscode.window.showTextDocument(doc);
+}
+const place = (ed, line, ch) => { ed.selection = new vscode.Selection(line, ch, line, ch); };
+const read = name => fs.readFileSync(path.join(ws, name), 'utf8');
+const acceptPrimary = () => vscode.commands.executeCommand('notification.acceptPrimaryAction');
+
+// Fake OpenAI-compatible provider.
+const replies = [];
+const requests = [];
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', c => { body += c; });
+  req.on('end', () => {
+    requests.push(body ? JSON.parse(body) : {});
+    const r = replies.shift() ?? '';
+    res.writeHead(typeof r === 'object' ? r.status : 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(typeof r === 'object' ? r.body : { choices: [{ message: { content: r } }] }));
+  });
+});
+
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+
+// ---------- Templates and snippets ----------
+
+async function acceptSuggestionAfter(type) {
+  await type();
+  await sleep(900);
+  await vscode.commands.executeCommand('acceptSelectedSuggestion');
+}
+
+test('CSS template provider offers "CSS base template" for "#" on an empty line', async () => {
+  const ed = await open('tpl-provider.css', '');
+  await ed.edit(b => b.insert(new vscode.Position(0, 0), '#'));
+  const list = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', ed.document.uri, new vscode.Position(0, 1), '#');
+  const labels = list.items.map(i => (typeof i.label === 'string' ? i.label : i.label.label));
+  assert.ok(labels.includes('CSS base template'), `items: ${labels.slice(0, 15).join(', ')}`);
+});
+
+test('CSS template: typing "#" + Enter in an empty file inserts it', async () => {
+  const ed = await open('tpl-empty.css', '');
+  await acceptSuggestionAfter(() => typeText('#'));
+  await waitFor(() => ed.document.getText().includes('font-family'), 'CSS template text', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+  assert.ok(ed.document.getText().startsWith('body{'), JSON.stringify(ed.document.getText().slice(0, 40)));
+});
+
+test('CSS template: typing "#" + Enter below existing rules inserts it', async () => {
+  const ed = await open('tpl-rules.css', '.a{\n    color: red;\n}\n\n');
+  place(ed, 4, 0);
+  await acceptSuggestionAfter(() => typeText('#'));
+  await waitFor(() => ed.document.getText().includes('font-family'), 'CSS template text', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+  assert.ok(ed.document.getText().startsWith('.a{\n    color: red;\n}\n\nbody{'));
+});
+
+test('CSS template: "#" + Enter pressed before the suggestion list appears still inserts it', async () => {
+  const ed = await open('tpl-fast.css', '.a{}\n\n');
+  place(ed, 2, 0);
+  await typeText('#');
+  await typeText('\n');
+  await waitFor(() => ed.document.getText().startsWith('.a{}\n\nbody{\n    font-family'), 'CSS template text', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText().slice(0, 60))}`); });
+});
+
+test('CSS template inside an HTML <style> block: "#" + Enter inserts it indented', async () => {
+  const ed = await open('tpl-style.html', '<style>\n    \n</style>\n');
+  place(ed, 1, 4);
+  await typeText('#');
+  await typeText('\n');
+  await waitFor(() => ed.document.getText().startsWith('<style>\n    body{\n        font-family'), 'indented CSS template', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText().slice(0, 80))}`); });
+});
+
+test('HTML template: "@" + Enter pressed before the suggestion list appears still inserts it', async () => {
+  const ed = await open('tpl-fast.html', '');
+  await typeText('@');
+  await typeText('\n');
+  await waitFor(() => ed.document.getText().startsWith('<!DOCTYPE html>'), 'HTML template', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText().slice(0, 80))}`); });
+});
+
+test('HTML template: typing "@" + Enter inserts the page skeleton', async () => {
+  const ed = await open('tpl.html', '');
+  await acceptSuggestionAfter(() => typeText('@'));
+  await waitFor(() => ed.document.getText().startsWith('<!DOCTYPE html>'), 'HTML template', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText().slice(0, 80))}`); });
+});
+
+test('tag snippet: "div" + Enter inserts <div id="" class=""></div>', async () => {
+  const ed = await open('snip.html', '');
+  await typeText('div');
+  await acceptSuggestionAfter(() => vscode.commands.executeCommand('editor.action.triggerSuggest'));
+  await waitFor(() => ed.document.getText().startsWith('<div id="'), 'div snippet', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+  assert.strictEqual(ed.document.getText(), '<div id="" class=""></div>');
+});
+
+// ---------- Smart tagging ----------
+
+test('auto-close: typing <section> adds </section>', async () => {
+  const ed = await open('close.html', '');
+  await typeChars('<section>');
+  await waitFor(() => ed.document.getText() === '<section></section>', 'closing tag', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+});
+
+test('wrap: typing <b> before text wraps the text', async () => {
+  const ed = await open('wrap.html', 'Hello world');
+  place(ed, 0, 0);
+  await typeChars('<b>');
+  await waitFor(() => ed.document.getText() === '<b>Hello world</b>', 'wrapped text', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+});
+
+test('rename: typing a new name slowly over the selected tag name renames the closing tag', async () => {
+  const ed = await open('rename-slow.html', '<ul>\n  <li>a</li>\n</ul>');
+  ed.selection = new vscode.Selection(0, 1, 0, 3);
+  await typeChars('ol');
+  await waitFor(() => ed.document.getText() === '<ol>\n  <li>a</li>\n</ol>', 'renamed closing tag', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+});
+
+test('rename: deleting the name and typing a new one keeps the pair linked', async () => {
+  const ed = await open('rename-empty.html', '<p>x</p>');
+  ed.selection = new vscode.Selection(0, 1, 0, 2);
+  await vscode.commands.executeCommand('deleteLeft');
+  await waitFor(() => ed.document.getText() === '<>x</>', 'emptied pair', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+  await typeChars('h2');
+  await waitFor(() => ed.document.getText() === '<h2>x</h2>', 'refilled pair', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+});
+
+test('rename: typing a new name fast (all keys at once) still renames the closing tag', async () => {
+  const ed = await open('rename.html', '<div>x</div>');
+  ed.selection = new vscode.Selection(0, 1, 0, 4);
+  await typeText('span');
+  await waitFor(() => ed.document.getText() === '<span>x</span>', 'renamed closing tag', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+});
+
+// ---------- HTML → CSS sync and DOM scaffolding ----------
+
+test('CSS sync: a new id and class are appended to styl.css on save', async () => {
+  fs.writeFileSync(path.join(ws, 'styl.css'), 'body{\n}\n');
+  const ed = await open('sync.html', '<link rel="stylesheet" href="styl.css">\n<body>\n\n</body>\n');
+  await ed.edit(b => b.insert(new vscode.Position(2, 0), '<div id="pudelko" class="karta"></div>'));
+  await ed.document.save();
+  await waitFor(() => /#pudelko\s*\{/.test(read('styl.css')) && /\.karta\s*\{/.test(read('styl.css')), 'rules in styl.css')
+    .catch(() => { throw new Error(`styl.css is ${JSON.stringify(read('styl.css'))}`); });
+});
+
+test('DOM scaffolding: saving generates the onclick handler from the inputs', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', '..', 'sandbox', 'test.html'), 'utf8');
+  const ed = await open('dom.html', html);
+  await ed.edit(b => b.insert(new vscode.Position(0, 0), ' '));
+  await ed.document.save();
+  await waitFor(() => /function Oblicz\(\)/.test(ed.document.getText()), 'generated function')
+    .catch(() => { throw new Error(`script part is ${JSON.stringify(ed.document.getText().slice(ed.document.getText().indexOf('<script')))}`); });
+  assert.ok(/getElementById\("liczba1"\)\.value/.test(ed.document.getText()));
+  assert.ok(!ed.document.isDirty, 'document should be saved, not dirty');
+});
+
+// ---------- Status bar menus and help ----------
+
+async function withMenu(command, steps) {
+  const done = vscode.commands.executeCommand(command);
+  await sleep(700);
+  try {
+    await steps();
+  } finally {
+    await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
+    await done;
+  }
+}
+const acceptItem = () => vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+async function nextItem() {
+  try {
+    await vscode.commands.executeCommand('quickInput.next');
+  } catch {
+    await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
+  }
+}
+
+test('Inline Helper menu ($(code)): toggles "Enable inline helper" and "Trigger inline helper" in place', async () => {
+  await set('enableInlineHelper', true);
+  await set('inlineTriggerMode', 'AUTO');
+  await withMenu('workflowOptimizer.inlineHelperMenu', async () => {
+    await acceptItem();
+    await waitFor(() => cfg().get('enableInlineHelper') === false, 'inline helper off', 3000);
+    await sleep(300);
+    await acceptItem(); // the toggled item stays active, so this turns it back on
+    await waitFor(() => cfg().get('enableInlineHelper') === true, 'inline helper on', 3000);
+    await sleep(300);
+    await nextItem();
+    await acceptItem();
+    await waitFor(() => cfg().get('inlineTriggerMode') === 'MANUAL', 'MANUAL mode', 3000);
+  });
+  await set('inlineTriggerMode', undefined);
+  await set('enableInlineHelper', undefined);
+});
+
+test('Workflow Enhancer menu ($(remote-explorer)): toggles Status', async () => {
+  await set('enableEnhancer', undefined);
+  await withMenu('workflowOptimizer.enhancerMenu', async () => {
+    await acceptItem();
+    await waitFor(() => cfg().get('enableEnhancer') === false, 'enhancer disabled', 3000);
+    await sleep(300);
+    await acceptItem();
+    await waitFor(() => cfg().get('enableEnhancer') === true, 'enhancer enabled', 3000);
+  });
+});
+
+test('Show Keyboard Shortcuts opens and closes', async () => {
+  await withMenu('workflowOptimizer.showShortcuts', async () => {});
+});
+
+// ---------- Workflow Enhancer and inline helper against the fake provider ----------
+
+async function enhance(ed, steps) {
+  ed.selection = new vscode.Selection(0, 0, 1, 0);
+  await vscode.commands.executeCommand('notifications.clearAll');
+  const done = vscode.commands.executeCommand('workflowOptimizer.enhanceSelection', '@use flexbox');
+  await steps();
+  await done;
+}
+const afterRequest = async n => {
+  await waitFor(() => requests.length >= n, `request ${n}`);
+  await sleep(500);
+};
+
+test('Workflow Enhancer: Preview shows the code in the editor, Apply keeps it', async () => {
+  requests.length = 0;
+  replies.push('.a{display:flex}');
+  const ed = await open('enh.css', '.a{float:left}\n.b{}\n');
+  await enhance(ed, async () => {
+    await afterRequest(1);
+    await acceptPrimary(); // Preview
+    await waitFor(() => ed.document.getText() === '.a{display:flex}\n.b{}\n', 'preview in the editor');
+    await sleep(400);
+    await acceptPrimary(); // Apply
+  });
+  assert.strictEqual(ed.document.getText(), '.a{display:flex}\n.b{}\n');
+  assert.ok(requests[0].messages[1].content.includes('Instruction: use flexbox'));
+});
+
+test('Workflow Enhancer: a failed request offers Retry, which succeeds', async () => {
+  requests.length = 0;
+  replies.push({ status: 500, body: { error: { message: 'temporary failure' } } }, '.a{display:grid}');
+  const ed = await open('retry.css', '.a{float:left}\n.b{}\n');
+  await enhance(ed, async () => {
+    await afterRequest(1);
+    await acceptPrimary(); // Retry
+    await afterRequest(2);
+    await acceptPrimary(); // Preview
+    await waitFor(() => ed.document.getText().startsWith('.a{display:grid}'), 'preview after retry');
+    await sleep(400);
+    await acceptPrimary(); // Apply
+  });
+  assert.strictEqual(ed.document.getText(), '.a{display:grid}\n.b{}\n');
+  assert.deepStrictEqual(requests[0], requests[1]);
+});
+
+test('Workflow Enhancer: disabled in the menu means no request, and "Enable" turns it back on', async () => {
+  requests.length = 0;
+  await set('enableEnhancer', false);
+  const ed = await open('off.css', '.a{float:left}\n');
+  await enhance(ed, async () => {
+    await sleep(600);
+    await acceptPrimary(); // Enable
+  });
+  assert.strictEqual(requests.length, 0);
+  await waitFor(() => cfg().get('enableEnhancer') === true, 'enhancer re-enabled', 3000);
+});
+
+test('Inline helper: Trigger Inline Helper shows a suggestion that Tab-commit inserts', async () => {
+  requests.length = 0;
+  await set('inlineTriggerMode', 'MANUAL');
+  replies.push('<li>Punkt</li>');
+  const ed = await open('inline.html', '<ul>\n    ');
+  place(ed, 1, 4);
+  await vscode.commands.executeCommand('workflowOptimizer.triggerInlineHelper');
+  await afterRequest(1);
+  await vscode.commands.executeCommand('editor.action.inlineSuggest.commit');
+  await waitFor(() => ed.document.getText().includes('<li>Punkt</li>'), 'inline suggestion inserted', 3000)
+    .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+  await set('inlineTriggerMode', undefined);
+});
+
+test('Inline helper AUTO: typing at the end of a line requests a suggestion after the delay', async () => {
+  requests.length = 0;
+  await set('inlineDelayMs', 150);
+  replies.push('');
+  const ed = await open('auto.html', '<ol>\n');
+  place(ed, 1, 0);
+  await typeChars('<li');
+  await afterRequest(1);
+  assert.ok(requests[0].messages[1].content.includes('<li'));
+  await set('inlineDelayMs', undefined);
+});
+
+// ---------- Runner ----------
+
+async function cleanUp() {
+  for (const doc of vscode.workspace.textDocuments.filter(d => d.isDirty && d.uri.scheme === 'file')) {
+    await vscode.window.showTextDocument(doc);
+    await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+  }
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
+  await vscode.commands.executeCommand('notifications.clearAll');
+}
+
+exports.run = async function run() {
+  ws = vscode.workspace.workspaceFolders[0].uri.fsPath;
+  const ext = vscode.extensions.getExtension('workflow-optimizer.html-css-workflow-optimizer');
+  assert.ok(ext, 'extension not loaded');
+  await ext.activate();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  await set('inlineProvider', 'local');
+  await set('endpoint', `http://127.0.0.1:${server.address().port}/v1/chat/completions`);
+  say(`VS Code ${vscode.version}, extension ${ext.packageJSON.version}`);
+
+  let failed = 0;
+  for (const [name, fn] of tests) {
+    replies.length = 0;
+    try {
+      await fn();
+      say(`PASS ${name}`);
+    } catch (err) {
+      failed++;
+      say(`FAIL ${name}\n     ${String(err && err.message ? err.message : err).split('\n').join('\n     ')}`);
+    }
+    await cleanUp();
+  }
+  server.close();
+  say(`\n${tests.length - failed}/${tests.length} passed`);
+  if (failed) throw new Error(`${failed} end-to-end test(s) failed`);
+};

@@ -4,6 +4,7 @@ export type AiProvider = 'gemini-3.5-flash' | 'groq' | 'copilot' | 'local';
 
 export interface Settings {
   enable: boolean;
+  enableEnhancer: boolean;
   aiProvider: AiProvider;
   apiKey: string;
   endpoint: string;
@@ -30,6 +31,7 @@ export function settings(scope?: vscode.ConfigurationScope): Settings {
   const c = vscode.workspace.getConfiguration('workflowOptimizer', scope);
   return {
     enable: c.get<boolean>('enable', true),
+    enableEnhancer: c.get<boolean>('enableEnhancer', true),
     aiProvider: provider(c),
     apiKey: c.get<string>('apiKey', '').trim(),
     endpoint: c.get<string>('endpoint', '').trim(),
@@ -42,9 +44,15 @@ export function settings(scope?: vscode.ConfigurationScope): Settings {
 
 export const isEnabled = (scope?: vscode.ConfigurationScope): boolean => settings(scope).enable;
 
-export async function setProvider(value: AiProvider): Promise<void> {
-  await vscode.workspace.getConfiguration('workflowOptimizer').update(PROVIDER_KEY, value, vscode.ConfigurationTarget.Global);
+/** Writes a setting where it is currently defined (workspace beats user), so the change takes effect. */
+export async function updateSetting(key: string, value: unknown): Promise<void> {
+  const c = vscode.workspace.getConfiguration('workflowOptimizer');
+  const info = c.inspect(key);
+  const target = info?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  await c.update(key, value, target);
 }
+
+export const setProvider = (value: AiProvider): Promise<void> => updateSetting(PROVIDER_KEY, value);
 
 /** Moves a pre-0.4.0 `aiProvider` value to `inlineProvider` (user and workspace settings). */
 export async function migrateProviderSetting(): Promise<void> {

@@ -6,7 +6,8 @@ import { initCredentials, offerLegacyMigration } from './ai/credentials';
 import { clearApiKeyCommand, setApiKeyCommand } from './ai/keyCommands';
 import { errorMessage, isEnabled, isHtml, migrateProviderSetting } from './config';
 import { showShortcutsCommand } from './help';
-import { CssCompletionProvider, HtmlCompletionProvider } from './html/completion';
+import { StatusBar, enhancerMenuCommand, inlineHelperMenuCommand } from './statusBar';
+import { CssCompletionProvider, HtmlCompletionProvider, TemplateOnEnter } from './html/completion';
 import { TagEditor } from './html/tagEditing';
 import { CssSync } from './sync/cssSync';
 import { computeScaffoldEdits, generateDomHandlersCommand } from './sync/domScaffold';
@@ -20,6 +21,8 @@ export function activate(context: vscode.ExtensionContext): void {
     log,
     cssSync,
     new TagEditor(),
+    new TemplateOnEnter(),
+    new StatusBar(),
     vscode.languages.registerCompletionItemProvider({ language: 'html' }, new HtmlCompletionProvider(), '@', '<'),
     vscode.languages.registerCompletionItemProvider({ language: 'css' }, new CssCompletionProvider(), '#'),
     vscode.languages.registerInlineCompletionItemProvider(
@@ -38,6 +41,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('workflowOptimizer.enhanceSelection', enhanceSelectionCommand),
     vscode.commands.registerCommand('workflowOptimizer.showShortcuts', () => showShortcutsCommand(context)),
+    vscode.commands.registerCommand('workflowOptimizer.enhancerMenu', enhancerMenuCommand),
+    vscode.commands.registerCommand('workflowOptimizer.inlineHelperMenu', inlineHelperMenuCommand),
     vscode.commands.registerCommand('workflowOptimizer.selectModel', selectModelCommand),
     vscode.commands.registerCommand('workflowOptimizer.setApiKey', setApiKeyCommand),
     vscode.commands.registerCommand('workflowOptimizer.clearApiKey', clearApiKeyCommand),

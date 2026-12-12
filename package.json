@@ -2,7 +2,7 @@
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
   "description": "Eliminates repetitive HTML/CSS boilerplate: smart tag completion, HTML-to-CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer for rewriting selected code.",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -36,6 +36,16 @@
       {
         "command": "workflowOptimizer.showShortcuts",
         "title": "Show Keyboard Shortcuts",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.enhancerMenu",
+        "title": "Workflow Enhancer Menu",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.inlineHelperMenu",
+        "title": "Inline Helper Menu",
         "category": "Workflow Optimizer"
       },
       {
@@ -100,6 +110,12 @@
           "order": 0,
           "description": "Enable Workflow Optimizer. When disabled, no completions, synchronization, scaffolding, Workflow Enhancer or inline suggestions are triggered."
         },
+        "workflowOptimizer.enableEnhancer": {
+          "type": "boolean",
+          "default": true,
+          "order": 1,
+          "description": "Enable Workflow Enhancer (Enhance Selection)."
+        },
         "workflowOptimizer.inlineProvider": {
           "type": "string",
           "enum": [
@@ -115,7 +131,7 @@
             "Local OpenAI-compatible server, e.g. Ollama or LM Studio (API key optional)."
           ],
           "default": "gemini-3.5-flash",
-          "order": 1,
+          "order": 2,
           "description": "Select the provider used for refactoring and inline suggestions."
         },
         "workflowOptimizer.aiProvider": {
@@ -131,14 +147,14 @@
         "workflowOptimizer.apiKey": {
           "type": "string",
           "default": "",
-          "order": 2,
+          "order": 3,
           "description": "Paste your local/provider API key.",
           "markdownDescription": "Plain-text fallback for your local/provider API key. **Recommended:** use [Set API Key](command:workflowOptimizer.setApiKey) instead, which stores a separate key per provider in VS Code's encrypted secret storage. A key stored that way always takes precedence over this setting."
         },
         "workflowOptimizer.enableInlineHelper": {
           "type": "boolean",
           "default": true,
-          "order": 3,
+          "order": 4,
           "description": "Enable the inline helper."
         },
         "workflowOptimizer.inlineTriggerMode": {
@@ -152,26 +168,26 @@
             "Suggest only when triggered explicitly (Trigger Inline Helper command or Alt+\\)."
           ],
           "default": "AUTO",
-          "order": 4,
+          "order": 5,
           "description": "Inline helper trigger."
         },
         "workflowOptimizer.inlineDelayMs": {
           "type": "number",
           "default": 700,
           "minimum": 0,
-          "order": 5,
+          "order": 6,
           "description": "Inline helper delay (in ms, default 700)."
         },
         "workflowOptimizer.endpoint": {
           "type": "string",
           "default": "",
-          "order": 6,
+          "order": 7,
           "description": "Advanced: override the provider endpoint URL. Leave empty to use the provider default."
         },
         "workflowOptimizer.model": {
           "type": "string",
           "default": "",
-          "order": 7,
+          "order": 8,
           "markdownDescription": "Advanced: force one model id (or Copilot model family) for **every** provider. Leave empty and use [Select Model](command:workflowOptimizer.selectModel) instead, which remembers a model separately for each provider."
         }
       }
@@ -181,7 +197,8 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package --allow-missing-repository --no-dependencies"
+    "package": "vsce package --allow-missing-repository --no-dependencies",
+    "test:e2e": "npm run compile && node test/e2e/run.js"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
