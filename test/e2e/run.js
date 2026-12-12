@@ -1,11 +1,12 @@
 // Runs test/e2e/suite.js inside a real, installed VS Code with a throwaway profile and workspace.
-// Usage: npm run test:e2e   (set VSCODE_EXE to use another VS Code build)
+// Usage: npm run test:e2e   (set VSCODE_EXE to use another VS Code build, WFO_E2E_EXTENSION to test an unpacked
+// .vsix or an installed copy instead of this checkout)
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const root = path.resolve(__dirname, '..', '..');
+const root = path.resolve(process.env.WFO_E2E_EXTENSION || path.join(__dirname, '..', '..'));
 const exe = process.env.VSCODE_EXE
   || (process.platform === 'win32'
     ? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Microsoft VS Code', 'Code.exe')
@@ -30,6 +31,8 @@ fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({
   'telemetry.telemetryLevel': 'off',
   'git.enabled': false,
   'files.eol': '\n',
+  // Pre-0.4.0 provider setting: the suite checks that activation moves it to inlineProvider.
+  'workflowOptimizer.aiProvider': 'groq',
 }, null, 2));
 
 const env = { ...process.env, WFO_E2E_RESULTS: results };
@@ -47,7 +50,7 @@ const args = [
   '--new-window',
 ];
 
-console.log(`Starting ${exe}`);
+console.log(`Starting ${exe}\nExtension: ${root}`);
 const child = spawn(exe, args, { env, stdio: 'ignore' });
 child.on('exit', code => {
   const text = fs.existsSync(results) ? fs.readFileSync(results, 'utf8') : 'No results were written (VS Code did not run the suite).\n';

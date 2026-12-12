@@ -59,6 +59,11 @@ const server = http.createServer((req, res) => {
 
 const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
+let migration;
+
+test('settings: the old "aiProvider": "groq" from settings.json was moved to "inlineProvider" on startup', async () => {
+  assert.deepStrictEqual(migration, { inlineProvider: 'groq', aiProvider: undefined });
+});
 
 // ---------- Templates and snippets ----------
 
@@ -356,6 +361,9 @@ exports.run = async function run() {
   const ext = vscode.extensions.getExtension('workflow-optimizer.html-css-workflow-optimizer');
   assert.ok(ext, 'extension not loaded');
   await ext.activate();
+  const userValue = key => cfg().inspect(key)?.globalValue;
+  await waitFor(() => userValue('aiProvider') === undefined, 'provider migration').catch(() => {});
+  migration = { inlineProvider: userValue('inlineProvider'), aiProvider: userValue('aiProvider') };
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   await set('inlineProvider', 'local');
   await set('endpoint', `http://127.0.0.1:${server.address().port}/v1/chat/completions`);
