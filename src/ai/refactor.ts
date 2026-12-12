@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
-import { errorMessage, isEnabled, settings } from '../config';
-import { complete } from './client';
-import { PROVIDER_LABELS } from './credentials';
+import { errorMessage, isEnabled } from '../config';
+import { AiError, complete } from './client';
 import { InlinePreview, normalizeEol } from './inlinePreview';
 
 const SYSTEM_PROMPT = [
@@ -11,42 +10,55 @@ const SYSTEM_PROMPT = [
   'Preserve the original language, indentation style and surrounding context compatibility.',
 ].join(' ');
 
+const FIX_ACTIONS = {
+  setApiKey: { label: 'Set API Key', command: 'workflowOptimizer.setApiKey' },
+  selectModel: { label: 'Select Model', command: 'workflowOptimizer.selectModel' },
+} as const;
+
 let activePreview: InlinePreview | undefined;
 
-/** Asks the provider for a rewrite; `rejected` is the previous attempt when the user pressed Redo. */
+/**
+ * Asks the provider for a rewrite; `rejected` is the previous attempt when the user pressed Redo.
+ * A failed or empty response offers Retry (and a fix such as Set API Key when one applies).
+ */
 async function requestRefactor(doc: vscode.TextDocument, instruction: string, original: string, rejected?: string): Promise<string | undefined> {
-  const provider = PROVIDER_LABELS[settings().aiProvider];
   const retry = rejected === undefined
     ? ''
     : `\n\nThe user rejected this previous attempt:\n${rejected}\n\nDo the same instruction again and produce a different, improved version.`;
-  let raw: string;
-  try {
-    raw = await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: rejected === undefined ? `Workflow Optimizer: waiting for ${provider}…` : `Workflow Optimizer: ${provider} is trying again…`,
-        cancellable: true,
-      },
-      (_progress, token) => complete({
-        system: SYSTEM_PROMPT,
-        user: `Language: ${doc.languageId}\nInstruction: ${instruction}\n\nSelected code:\n${original}${retry}`,
-        temperature: rejected === undefined ? 0.2 : 0.7,
-      }, token),
-    );
-  } catch (err) {
-    if (!(err instanceof vscode.CancellationError)) void vscode.window.showErrorMessage(`AI refactor failed: ${errorMessage(err)}`);
+  for (;;) {
+    let failure: string;
+    let fix: (typeof FIX_ACTIONS)[keyof typeof FIX_ACTIONS] | undefined;
+    try {
+      const raw = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: rejected === undefined ? 'Workflow Enhancer is working…' : 'Workflow Enhancer is trying again…',
+          cancellable: true,
+        },
+        (_progress, token) => complete({
+          system: SYSTEM_PROMPT,
+          user: `Language: ${doc.languageId}\nInstruction: ${instruction}\n\nSelected code:\n${original}${retry}`,
+          temperature: rejected === undefined ? 0.2 : 0.7,
+        }, token),
+      );
+      const trimmed = raw.replace(/^(?:\r?\n)+|\s+$/g, '');
+      // Keep the selection's trailing line break so the next line is not joined onto the result.
+      if (trimmed) return trimmed + (/\r?\n[ \t]*$/.exec(original)?.[0] ?? '');
+      failure = 'Workflow Enhancer received an empty response.';
+    } catch (err) {
+      if (err instanceof vscode.CancellationError) return undefined;
+      failure = `Workflow Enhancer failed: ${errorMessage(err)}`;
+      if (err instanceof AiError && err.fix) fix = FIX_ACTIONS[err.fix];
+    }
+
+    const choice = await vscode.window.showErrorMessage(failure, 'Retry', ...(fix ? [fix.label] : []));
+    if (choice === 'Retry') continue;
+    if (fix && choice === fix.label) void vscode.commands.executeCommand(fix.command);
     return undefined;
   }
-  const trimmed = raw.replace(/^(?:\r?\n)+|\s+$/g, '');
-  if (!trimmed) {
-    void vscode.window.showWarningMessage('The AI provider returned an empty response.');
-    return undefined;
-  }
-  // Keep the selection's trailing line break so the next line is not joined onto the result.
-  return trimmed + (/\r?\n[ \t]*$/.exec(original)?.[0] ?? '');
 }
 
-export async function aiRefactorCommand(): Promise<void> {
+export async function enhanceSelectionCommand(): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor) return;
   const doc = editor.document;
@@ -60,13 +72,13 @@ export async function aiRefactorCommand(): Promise<void> {
 
   const selection = editor.selection;
   if (selection.isEmpty) {
-    void vscode.window.showWarningMessage('Select the code you want to refactor first.');
+    void vscode.window.showWarningMessage('Select the code you want to enhance first.');
     return;
   }
   const original = doc.getText(selection);
 
   const input = await vscode.window.showInputBox({
-    title: 'Workflow Optimizer: AI Refactor',
+    title: 'Workflow Enhancer',
     prompt: 'Describe the change to apply to the selected code.',
     placeHolder: '@convert this layout to flexbox',
     value: '@',
@@ -80,13 +92,13 @@ export async function aiRefactorCommand(): Promise<void> {
   let result = await requestRefactor(doc, instruction, original);
   if (result === undefined) return;
   if (normalizeEol(result) === normalizeEol(original)) {
-    void vscode.window.showInformationMessage('The AI provider proposed no changes.');
+    void vscode.window.showInformationMessage('Workflow Enhancer proposed no changes.');
     return;
   }
 
   if ((await vscode.window.showInformationMessage('Do you want to apply the changes?', 'Preview', 'Dismiss')) !== 'Preview') return;
   if (doc.isClosed || doc.getText(selection) !== original) {
-    void vscode.window.showWarningMessage('The selected code changed while waiting for the AI response. Nothing was changed.');
+    void vscode.window.showWarningMessage('The selected code changed while Workflow Enhancer was working. Nothing was changed.');
     return;
   }
 
@@ -94,18 +106,18 @@ export async function aiRefactorCommand(): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     const preview = await InlinePreview.show(doc, range, original, result);
     if (!preview) {
-      void vscode.window.showErrorMessage('Could not show the AI preview in the document.');
+      void vscode.window.showErrorMessage('Could not show the preview in the document.');
       return;
     }
     activePreview = preview;
     preview.reveal();
 
     const choice = await vscode.window.showInformationMessage(
-      attempt === 1 ? 'Previewing the AI changes in the editor. Apply them?' : `Previewing AI attempt ${attempt}. Apply it?`,
+      attempt === 1 ? 'Previewing the changes in the editor. Apply them?' : `Previewing attempt ${attempt}. Apply it?`,
       'Apply',
       'Redo',
     );
-    if (!preview.isActive) return; // Replaced by a newer refactor or the document was closed.
+    if (!preview.isActive) return; // Replaced by a newer request or the document was closed.
     if (choice === 'Apply') {
       preview.accept();
       activePreview = undefined;
@@ -124,7 +136,7 @@ export async function aiRefactorCommand(): Promise<void> {
     const next = await requestRefactor(doc, instruction, original, result);
     if (next === undefined) return;
     if (doc.isClosed || normalizeEol(doc.getText(restored)) !== normalizeEol(original)) {
-      void vscode.window.showWarningMessage('The code changed while the AI was working. Redo was cancelled.');
+      void vscode.window.showWarningMessage('The code changed while Workflow Enhancer was working. Redo was cancelled.');
       return;
     }
     result = next;

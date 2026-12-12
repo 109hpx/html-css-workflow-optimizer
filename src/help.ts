@@ -1,0 +1,107 @@
+import * as vscode from 'vscode';
+import { isEnabled } from './config';
+
+interface HelpItem extends vscode.QuickPickItem {
+  command?: string;
+  args?: unknown[];
+}
+
+interface ContributedCommand {
+  command: string;
+  title: string;
+}
+
+interface ContributedKeybinding {
+  command: string;
+  key: string;
+  mac?: string;
+}
+
+const IS_MAC = process.platform === 'darwin';
+const KEY_NAMES: Readonly<Record<string, string>> = {
+  ctrl: 'Ctrl',
+  shift: 'Shift',
+  alt: IS_MAC ? 'Option' : 'Alt',
+  cmd: 'Cmd',
+  meta: IS_MAC ? 'Cmd' : 'Win',
+  space: 'Space',
+  enter: 'Enter',
+  tab: 'Tab',
+};
+
+/** "ctrl+shift+alt+r" → "Ctrl+Shift+Alt+R"; chords stay separated by a space. */
+export function formatKey(key: string): string {
+  return key
+    .split(' ')
+    .map(chord => chord.split('+').map(k => KEY_NAMES[k] ?? (k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1))).join('+'))
+    .join(' ');
+}
+
+const DETAILS: Readonly<Record<string, string>> = {
+  'workflowOptimizer.enhanceSelection': 'Select code first, type @instruction, then choose Preview, and Apply or Redo.',
+  'workflowOptimizer.triggerInlineHelper': 'Show an inline suggestion at the cursor; Tab accepts it.',
+  'workflowOptimizer.showShortcuts': 'Show this list.',
+};
+
+const TYPING: readonly HelpItem[] = [
+  { label: '@ + Enter', description: 'HTML', detail: 'On an otherwise empty line: insert the HTML5 page template.' },
+  { label: '# + Enter', description: 'CSS', detail: 'On an otherwise empty line: insert the CSS base template.' },
+  { label: 'Tag name + Enter', description: 'HTML', detail: 'div, img, input, form, ol, ul, hr, script: insert the snippet; Tab jumps to the next field.' },
+  { label: '>', description: 'HTML', detail: 'Closes the tag you just opened; after <b>, <strong>, <s>, <i> or <u> the text that follows is wrapped.' },
+  { label: formatKey('alt+\\'), description: 'Inline helper', detail: 'Show inline suggestions (VS Code built-in); Tab accepts, Esc dismisses.' },
+  { label: IS_MAC ? 'Cmd+S' : 'Ctrl+S', description: 'HTML', detail: 'Save: generates DOM handlers from <input> elements above an inline <script> and syncs ids and classes to CSS.' },
+];
+
+const separator = (label: string): HelpItem => ({ label, kind: vscode.QuickPickItemKind.Separator });
+
+function buildItems(context: vscode.ExtensionContext): HelpItem[] {
+  const contributes = context.extension.packageJSON?.contributes ?? {};
+  const commands: ContributedCommand[] = contributes.commands ?? [];
+  const keybindings: ContributedKeybinding[] = contributes.keybindings ?? [];
+  const title = (id: string): string => commands.find(c => c.command === id)?.title ?? id;
+  const bound = new Set(keybindings.map(k => k.command));
+
+  const items: HelpItem[] = [];
+  if (!isEnabled()) {
+    items.push({
+      label: '$(warning) Workflow Optimizer is disabled',
+      detail: 'Open the workflowOptimizer.enable setting.',
+      command: 'workbench.action.openSettings',
+      args: ['workflowOptimizer.enable'],
+    });
+  }
+  items.push(
+    separator('Keyboard shortcuts'),
+    ...keybindings.map(k => ({
+      label: formatKey(IS_MAC && k.mac ? k.mac : k.key),
+      description: title(k.command),
+      detail: DETAILS[k.command],
+      command: k.command === 'workflowOptimizer.showShortcuts' ? undefined : k.command,
+    })),
+    separator('While typing'),
+    ...TYPING,
+    separator('Commands without a shortcut (Ctrl+Shift+P)'),
+    ...commands
+      .filter(c => !bound.has(c.command))
+      .map(c => ({ label: c.title, description: 'Workflow Optimizer', command: c.command })),
+    separator(''),
+    {
+      label: '$(keyboard) Change shortcuts…',
+      detail: 'Opens VS Code Keyboard Shortcuts filtered to this extension.',
+      command: 'workbench.action.openGlobalKeybindings',
+      args: [`@ext:${context.extension.id}`],
+    },
+  );
+  return items;
+}
+
+/** Lists every shortcut and typing trigger; picking an entry runs its command. */
+export async function showShortcutsCommand(context: vscode.ExtensionContext): Promise<void> {
+  const picked = await vscode.window.showQuickPick(buildItems(context), {
+    title: 'Workflow Optimizer: Keyboard Shortcuts',
+    placeHolder: 'Default shortcuts. Pick an entry to run it.',
+    matchOnDescription: true,
+    matchOnDetail: true,
+  });
+  if (picked?.command) await vscode.commands.executeCommand(picked.command, ...(picked.args ?? []));
+}

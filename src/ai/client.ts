@@ -2,7 +2,12 @@ import * as vscode from 'vscode';
 import { AiProvider, Settings, errorMessage, settings } from '../config';
 import { PROVIDER_LABELS, effectiveSettings, providerForKey } from './credentials';
 
-export class AiError extends Error {}
+export class AiError extends Error {
+  /** `fix` names the command that resolves the problem, e.g. a missing or rejected API key. */
+  constructor(message: string, readonly fix?: 'setApiKey' | 'selectModel') {
+    super(message);
+  }
+}
 
 export interface AiRequest {
   system: string;
@@ -31,22 +36,23 @@ const SET_KEY_HINT = 'Run "Workflow Optimizer: Set API Key".';
 /** Validates that a usable key is configured for the provider before any request is sent. */
 function assertKey(s: Settings, d: ProviderDefaults): void {
   const label = PROVIDER_LABELS[s.aiProvider];
-  if (d.needsKey && !s.apiKey) throw new AiError(`No API key stored for ${label}. ${SET_KEY_HINT}`);
+  if (d.needsKey && !s.apiKey) throw new AiError(`No API key stored for ${label}. ${SET_KEY_HINT}`, 'setApiKey');
   const owner = providerForKey(s.apiKey);
   if (owner && owner !== s.aiProvider && s.aiProvider !== 'local') {
-    throw new AiError(`The ${label} API key looks like a ${PROVIDER_LABELS[owner]} key. ${SET_KEY_HINT}`);
+    throw new AiError(`The ${label} API key looks like a ${PROVIDER_LABELS[owner]} key. ${SET_KEY_HINT}`, 'setApiKey');
   }
 }
 
 function httpError(status: number, raw: string, data: any): AiError {
   const detail = data?.error?.message ?? data?.error ?? raw;
   const text = String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 300);
-  const hint = status === 401 || status === 403 || /api.?key/i.test(text)
-    ? ` The key may be revoked or belong to another provider. ${SET_KEY_HINT}`
-    : status === 404 || /model|decommission/i.test(text)
-      ? ' Run "Workflow Optimizer: Select AI Model" to pick an available model.'
-      : '';
-  return new AiError(`HTTP ${status}: ${text}${hint}`);
+  if (status === 401 || status === 403 || /api.?key/i.test(text)) {
+    return new AiError(`HTTP ${status}: ${text} The key may be revoked or belong to another provider. ${SET_KEY_HINT}`, 'setApiKey');
+  }
+  if (status === 404 || /model|decommission/i.test(text)) {
+    return new AiError(`HTTP ${status}: ${text} Run "Workflow Optimizer: Select Model" to pick an available model.`, 'selectModel');
+  }
+  return new AiError(`HTTP ${status}: ${text}`);
 }
 
 /** True when the active provider can be called without prompting the user for configuration. */

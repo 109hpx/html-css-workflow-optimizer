@@ -1,10 +1,11 @@
 import * as vscode from 'vscode';
-import { aiRefactorCommand } from './ai/refactor';
+import { enhanceSelectionCommand } from './ai/refactor';
 import { InlineHelper } from './ai/inline';
 import { selectModelCommand } from './ai/modelPicker';
 import { initCredentials, offerLegacyMigration } from './ai/credentials';
 import { clearApiKeyCommand, setApiKeyCommand } from './ai/keyCommands';
-import { errorMessage, isEnabled, isHtml } from './config';
+import { errorMessage, isEnabled, isHtml, migrateProviderSetting } from './config';
+import { showShortcutsCommand } from './help';
 import { CssCompletionProvider, HtmlCompletionProvider } from './html/completion';
 import { TagEditor } from './html/tagEditing';
 import { CssSync } from './sync/cssSync';
@@ -35,7 +36,8 @@ export function activate(context: vscode.ExtensionContext): void {
         log.error(`DOM scaffolding failed: ${errorMessage(err)}`);
       }
     }),
-    vscode.commands.registerCommand('workflowOptimizer.aiRefactor', aiRefactorCommand),
+    vscode.commands.registerCommand('workflowOptimizer.enhanceSelection', enhanceSelectionCommand),
+    vscode.commands.registerCommand('workflowOptimizer.showShortcuts', () => showShortcutsCommand(context)),
     vscode.commands.registerCommand('workflowOptimizer.selectModel', selectModelCommand),
     vscode.commands.registerCommand('workflowOptimizer.setApiKey', setApiKeyCommand),
     vscode.commands.registerCommand('workflowOptimizer.clearApiKey', clearApiKeyCommand),
@@ -57,6 +59,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
   );
 
+  void migrateProviderSetting().catch(err => log.error(`Provider setting migration failed: ${errorMessage(err)}`));
   if (isEnabled()) {
     void offerLegacyMigration().catch(err => log.error(`API key migration failed: ${errorMessage(err)}`));
   }

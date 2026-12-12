@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { errorMessage, settings } from '../config';
+import { errorMessage, setProvider, settings } from '../config';
 import { listModels } from './client';
 import { KEYED_PROVIDERS, KeyedProvider, PROVIDER_LABELS, providerForKey, removeLegacyKey, storeKey, storedKey } from './credentials';
 
@@ -39,7 +39,7 @@ async function verifyKey(provider: KeyedProvider): Promise<void> {
     const switchAction = provider !== settings().aiProvider ? [`Use ${label}`] : [];
     const choice = await vscode.window.showInformationMessage(`${label} API key saved and verified (${models.length} models available).`, ...switchAction);
     if (choice) {
-      await vscode.workspace.getConfiguration('workflowOptimizer').update('aiProvider', provider, vscode.ConfigurationTarget.Global);
+      await setProvider(provider);
     }
   } catch (err) {
     if (!(err instanceof vscode.CancellationError)) {

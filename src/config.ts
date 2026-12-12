@@ -13,11 +13,24 @@ export interface Settings {
   inlineDelayMs: number;
 }
 
+const PROVIDER_KEY = 'inlineProvider';
+/** Name of the provider setting before 0.4.0; still read until migrateProviderSetting() moves it. */
+const LEGACY_PROVIDER_KEY = 'aiProvider';
+
+const explicitValue = <T>(c: vscode.WorkspaceConfiguration, key: string): T | undefined => {
+  const info = c.inspect<T>(key);
+  return info?.workspaceFolderValue ?? info?.workspaceValue ?? info?.globalValue;
+};
+
+function provider(c: vscode.WorkspaceConfiguration): AiProvider {
+  return explicitValue<AiProvider>(c, PROVIDER_KEY) ?? explicitValue<AiProvider>(c, LEGACY_PROVIDER_KEY) ?? 'gemini-3.5-flash';
+}
+
 export function settings(scope?: vscode.ConfigurationScope): Settings {
   const c = vscode.workspace.getConfiguration('workflowOptimizer', scope);
   return {
     enable: c.get<boolean>('enable', true),
-    aiProvider: c.get<AiProvider>('aiProvider', 'gemini-3.5-flash'),
+    aiProvider: provider(c),
     apiKey: c.get<string>('apiKey', '').trim(),
     endpoint: c.get<string>('endpoint', '').trim(),
     model: c.get<string>('model', '').trim(),
@@ -28,6 +41,26 @@ export function settings(scope?: vscode.ConfigurationScope): Settings {
 }
 
 export const isEnabled = (scope?: vscode.ConfigurationScope): boolean => settings(scope).enable;
+
+export async function setProvider(value: AiProvider): Promise<void> {
+  await vscode.workspace.getConfiguration('workflowOptimizer').update(PROVIDER_KEY, value, vscode.ConfigurationTarget.Global);
+}
+
+/** Moves a pre-0.4.0 `aiProvider` value to `inlineProvider` (user and workspace settings). */
+export async function migrateProviderSetting(): Promise<void> {
+  const c = vscode.workspace.getConfiguration('workflowOptimizer');
+  const legacy = c.inspect<AiProvider>(LEGACY_PROVIDER_KEY);
+  const current = c.inspect<AiProvider>(PROVIDER_KEY);
+  const targets = [
+    [vscode.ConfigurationTarget.Global, legacy?.globalValue, current?.globalValue],
+    [vscode.ConfigurationTarget.Workspace, legacy?.workspaceValue, current?.workspaceValue],
+  ] as const;
+  for (const [target, oldValue, newValue] of targets) {
+    if (oldValue === undefined) continue;
+    if (newValue === undefined) await c.update(PROVIDER_KEY, oldValue, target);
+    await c.update(LEGACY_PROVIDER_KEY, undefined, target);
+  }
+}
 
 export const isHtml = (doc: vscode.TextDocument): boolean =>
   doc.languageId === 'html' && ['file', 'vscode-remote'].includes(doc.uri.scheme);

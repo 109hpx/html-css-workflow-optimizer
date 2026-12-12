@@ -1,8 +1,8 @@
 {
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
-  "description": "Eliminates repetitive HTML/CSS boilerplate: smart tag completion, HTML-to-CSS selector sync, DOM handler scaffolding and optional minimalist inline AI refactoring.",
-  "version": "0.3.0",
+  "description": "Eliminates repetitive HTML/CSS boilerplate: smart tag completion, HTML-to-CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer for rewriting selected code.",
+  "version": "0.4.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "engines": {
@@ -17,8 +17,7 @@
     "html",
     "css",
     "snippets",
-    "boilerplate",
-    "ai"
+    "boilerplate"
   ],
   "activationEvents": [
     "onLanguage:html",
@@ -29,13 +28,18 @@
   "contributes": {
     "commands": [
       {
-        "command": "workflowOptimizer.aiRefactor",
-        "title": "AI Refactor Selection",
+        "command": "workflowOptimizer.enhanceSelection",
+        "title": "Enhance Selection",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.showShortcuts",
+        "title": "Show Keyboard Shortcuts",
         "category": "Workflow Optimizer"
       },
       {
         "command": "workflowOptimizer.selectModel",
-        "title": "Select AI Model",
+        "title": "Select Model",
         "category": "Workflow Optimizer"
       },
       {
@@ -66,7 +70,7 @@
     ],
     "keybindings": [
       {
-        "command": "workflowOptimizer.aiRefactor",
+        "command": "workflowOptimizer.enhanceSelection",
         "key": "ctrl+shift+alt+r",
         "mac": "cmd+shift+alt+r",
         "when": "editorTextFocus && editorHasSelection && !editorReadonly"
@@ -76,6 +80,11 @@
         "key": "ctrl+shift+alt+space",
         "mac": "cmd+shift+alt+space",
         "when": "editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "workflowOptimizer.showShortcuts",
+        "key": "ctrl+shift+alt+h",
+        "mac": "cmd+shift+alt+h"
       }
     ],
     "configurationDefaults": {
@@ -88,9 +97,9 @@
           "type": "boolean",
           "default": true,
           "order": 0,
-          "description": "Enable Workflow Optimizer. When disabled, no completions, synchronization, scaffolding or AI commands are triggered."
+          "description": "Enable Workflow Optimizer. When disabled, no completions, synchronization, scaffolding, Workflow Enhancer or inline suggestions are triggered."
         },
-        "workflowOptimizer.aiProvider": {
+        "workflowOptimizer.inlineProvider": {
           "type": "string",
           "enum": [
             "gemini-3.5-flash",
@@ -106,7 +115,17 @@
           ],
           "default": "gemini-3.5-flash",
           "order": 1,
-          "description": "Select the AI provider used for refactoring and inline suggestions."
+          "description": "Select the provider used for refactoring and inline suggestions."
+        },
+        "workflowOptimizer.aiProvider": {
+          "type": "string",
+          "enum": [
+            "gemini-3.5-flash",
+            "groq",
+            "copilot",
+            "local"
+          ],
+          "deprecationMessage": "Replaced by Inline Provider (workflowOptimizer.inlineProvider). Your value is moved there automatically."
         },
         "workflowOptimizer.apiKey": {
           "type": "string",
@@ -119,7 +138,7 @@
           "type": "boolean",
           "default": true,
           "order": 3,
-          "description": "Enable the inline AI helper."
+          "description": "Enable the inline helper."
         },
         "workflowOptimizer.inlineTriggerMode": {
           "type": "string",
@@ -152,7 +171,7 @@
           "type": "string",
           "default": "",
           "order": 7,
-          "markdownDescription": "Advanced: force one model id (or Copilot model family) for **every** provider. Leave empty and use [Select AI Model](command:workflowOptimizer.selectModel) instead, which remembers a model separately for each provider."
+          "markdownDescription": "Advanced: force one model id (or Copilot model family) for **every** provider. Leave empty and use [Select Model](command:workflowOptimizer.selectModel) instead, which remembers a model separately for each provider."
         }
       }
     }

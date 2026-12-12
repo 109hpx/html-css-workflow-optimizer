@@ -4,7 +4,7 @@ import { guardedEdit, isApplyingEdit } from '../config';
 export const normalizeEol = (s: string): string => s.replace(/\r\n/g, '\n');
 
 /**
- * Shows an AI proposal in place: the selection is temporarily replaced and highlighted, the original code
+ * Shows a Workflow Enhancer proposal in place: the selection is temporarily replaced and highlighted, the original code
  * is available in a hover, and revert() restores it. VS Code's public API cannot render ghost text that
  * deletes or replaces code, so this is the closest equivalent to an inline suggestion.
  */
@@ -18,7 +18,7 @@ export class InlinePreview implements vscode.Disposable {
   });
   private readonly label = vscode.window.createTextEditorDecorationType({
     after: {
-      contentText: '◆ AI preview: Apply or Redo in the notification',
+      contentText: '◆ Workflow Enhancer preview: Apply or Redo in the notification',
       color: new vscode.ThemeColor('editorCodeLens.foreground'),
       fontStyle: 'italic',
       margin: '0 0 0 2em',
