@@ -42,7 +42,7 @@ fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({
   'workflowOptimizer.apiKey': 'gsk_e2e_dummy_not_a_real_key',
 }, null, 2));
 
-const env = { ...process.env, WFO_E2E_RESULTS: results };
+const env = { ...process.env, WFO_E2E_RESULTS: results, WFO_E2E_LOGS: path.join(userData, 'logs') };
 delete env.ELECTRON_RUN_AS_NODE;
 const args = [
   workspace,

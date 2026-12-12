@@ -36,6 +36,7 @@ export interface Settings {
   localEndpoint: string;
   /** Characters of project files and attachments sent with one Workflow Enhancer request. */
   contextLimit: number;
+  enableJsTemplates: boolean;
 }
 
 const explicitValue = <T>(c: vscode.WorkspaceConfiguration, key: string): T | undefined => {
@@ -65,6 +66,7 @@ export function settings(scope?: vscode.ConfigurationScope): Settings {
     inlineDelayMs: Math.max(0, c.get<number>('inlineDelayMs', 700)),
     localEndpoint: c.get<string>(LOCAL_ENDPOINT_KEY, '').trim(),
     contextLimit: Math.max(2000, c.get<number>('contextLimit', 20000)),
+    enableJsTemplates: c.get<boolean>('enableJsTemplates', true),
   };
 }
 

@@ -5,6 +5,16 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
 ## Features
 
 - **Tag snippets** – `div`, `img`, `input`, `form`, `ol`, `ul`, `hr`, `script` with tab stops.
+- **JavaScript templates** – in `.js` / `.ts` files and in `<script>` blocks of HTML and PHP pages, typing a keyword alone on a line and then `(` inserts a statement; Tab moves between the empty fields (`#` below), the cursor ends in the body, and `Ctrl+Z` restores what you typed:
+
+  | Type | Inserts |
+  |---|---|
+  | `if(` (also `else if(`) | `if(# == #){ # }` |
+  | `for(` | `for (let i = 0; i < #; i++) { # }` |
+  | `while(` | `while (i < 10) { # i++; }` |
+  | `do while` | `do { # i++; } while (i < 10);` |
+
+  Bodies use the editor's indentation. Nothing happens in comments or strings, after other code on the line, or for a `while(` that closes a `do { … }` block. Turn it off with `workflowOptimizer.enableJsTemplates`.
 - **Smart tagging** – auto-closes tags, renames the closing tag with the opening one, and wraps existing text for `<b>`, `<strong>`, `<s>`, `<i>`, `<u>`.
 - **Templates** – `@` + Enter in HTML inserts a page skeleton; `#` + Enter in CSS (or inside an HTML `<style>` block) inserts a base stylesheet. Works whether or not the suggestion list is already open.
 - **HTML → CSS sync** – appends missing `#id{}` and `.class{}` rules (Polish and other non-ASCII names included) to the linked stylesheet and reports ids and classes no longer used in HTML. A page that links no stylesheet uses `styl.css` / `style.css` or another CSS file next to it (or in `css/`), else a new `styl.css`, and on save offers **Add Link** to put the `<link rel="stylesheet">` in its `<head>`.
@@ -100,6 +110,7 @@ Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored 
 | `workflowOptimizer.inlineTriggerMode` | `AUTO` | `AUTO` or `MANUAL` |
 | `workflowOptimizer.inlineDelayMs` | `700` | AUTO mode: delay before a line suggestion, in ms |
 | `workflowOptimizer.contextLimit` | `20000` | Characters of project files and attachments sent with a Workflow Enhancer request (min. 2000) |
+| `workflowOptimizer.enableJsTemplates` | `true` | JavaScript `if(` / `for(` / `while(` / `do while` templates |
 
 The extension sets `html.autoClosingTags` to `false` by default to avoid duplicate closing tags.
 

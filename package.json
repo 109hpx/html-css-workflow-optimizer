@@ -1,8 +1,8 @@
 {
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
-  "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.8.1",
+  "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript if/for/while templates, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
+  "version": "0.9.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -244,6 +244,12 @@
           "minimum": 2000,
           "order": 12,
           "description": "Workflow Enhancer: the most characters of project files and attachments sent with one request (default 20000, about 5000 tokens). Lower it if a provider rejects requests as too large; raise it for bigger projects or documents."
+        },
+        "workflowOptimizer.enableJsTemplates": {
+          "type": "boolean",
+          "default": true,
+          "order": 13,
+          "description": "Typing if(, for( or while( alone on a line, or do while, inserts a statement template in JavaScript and TypeScript files and in <script> blocks of HTML and PHP pages. Ctrl+Z restores what you typed."
         }
       }
     },
