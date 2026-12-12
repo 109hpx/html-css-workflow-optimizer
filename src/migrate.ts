@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { LEGACY_PROVIDER_KEYS, LOCAL_ENDPOINT_KEY, PROVIDER_KEY, PROVIDER_LABELS, parseProvider, settings } from './config';
-import { providerForKey, setKeyField, storeKey, storeModel, storedKey, storedModel } from './ai/credentials';
+import { KEYED_PROVIDERS, KEY_SETTINGS, providerForKey, setKeyField, storeKey, storeModel, storedKey, storedModel } from './ai/credentials';
 
 /**
  * Moves settings of earlier versions into the current ones (user and workspace settings), then removes them:
@@ -8,6 +8,7 @@ import { providerForKey, setKeyField, storeKey, storeModel, storedKey, storedMod
  * - endpoint → LOCAL.endpoint (when it pointed at the local server)
  * - model → the remembered model of the provider it was used with
  * - apiKey (plain text) → encrypted storage of the provider it belongs to
+ * Keys stored with Set API Key before 0.6.0 get the "saved" marker in their new field.
  */
 export async function migrateSettings(): Promise<void> {
   const c = vscode.workspace.getConfiguration('workflowOptimizer');
@@ -51,6 +52,10 @@ export async function migrateSettings(): Promise<void> {
       }
       await c.update('apiKey', undefined, target);
     }
+  }
+
+  for (const p of KEYED_PROVIDERS) {
+    if (c.inspect<string>(KEY_SETTINGS[p])?.globalValue === undefined && (await storedKey(p))) await setKeyField(p, true);
   }
 
   if (movedKey) {
