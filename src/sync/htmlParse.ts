@@ -4,7 +4,9 @@ export interface AttrValue {
   end: number;
 }
 
-const CSS_IDENT = /^-?[A-Za-z_][\w-]*$/;
+/** A CSS identifier, as a regular expression source: non-ASCII letters (ą, ł, ó…) are allowed, as in CSS. */
+export const CSS_IDENT_SOURCE = '(?:--|-?[A-Za-z_\\u00A0-\\uFFFF])[\\w\\u00A0-\\uFFFF-]*';
+const CSS_IDENT = new RegExp(`^${CSS_IDENT_SOURCE}$`);
 
 export const isCssIdent = (s: string): boolean => CSS_IDENT.test(s);
 
@@ -94,7 +96,7 @@ export function cssSelectorClasses(css: string): Set<string> {
   for (const [, selector] of stripCssComments(css).matchAll(/([^{}]+)\{/g)) {
     if (selector.trim().startsWith('@')) continue;
     const cleaned = selector.replace(/"[^"]*"|'[^']*'|\[[^\]]*\]/g, '');
-    for (const m of cleaned.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)) out.add(m[1]);
+    for (const m of cleaned.matchAll(new RegExp(`\\.(${CSS_IDENT_SOURCE})`, 'g'))) out.add(m[1]);
   }
   return out;
 }

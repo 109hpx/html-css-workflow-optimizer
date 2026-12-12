@@ -1,7 +1,9 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
-import { errorMessage, guardedEdit, isApplyingEdit, isEnabled, isPageFile } from '../config';
+import { errorMessage, guardedEdit, indentUnit, isApplyingEdit, isEnabled, isPageFile } from '../config';
 import {
-  AttrValue, attrOf, collectClasses, collectIds, cssSelectorClasses, escapeRegExp, isCssIdent, markupAttr, maskNonMarkup, stripCssComments,
+  AttrValue, CSS_IDENT_SOURCE, attrOf, collectClasses, collectIds, cssSelectorClasses, escapeRegExp, isCssIdent, markupAttr, maskNonMarkup,
+  stripCssComments,
 } from './htmlParse';
 
 const DEBOUNCE_MS = 1000;
@@ -22,22 +24,66 @@ function safeDecodeUri(s: string): string {
   }
 }
 
-/** First local <link rel="stylesheet">, else styl.css / style.css next to the HTML file. */
-async function resolveCss(doc: vscode.TextDocument, masked: string): Promise<vscode.Uri> {
+interface CssTarget {
+  uri: vscode.Uri;
+  /** False when the page links no local stylesheet and the file was guessed. */
+  linked: boolean;
+}
+
+/** CSS files next to the page and in its css/ folder: names starting with "styl" first, then the newest. */
+async function nearbyCss(dir: vscode.Uri): Promise<vscode.Uri[]> {
+  const found: { uri: vscode.Uri; name: string; mtime: number }[] = [];
+  for (const folder of [dir, vscode.Uri.joinPath(dir, 'css')]) {
+    const entries = await vscode.workspace.fs.readDirectory(folder).then(e => e, () => [] as [string, vscode.FileType][]);
+    for (const [name, type] of entries) {
+      if (type !== vscode.FileType.File || !/\.css$/i.test(name)) continue;
+      const uri = vscode.Uri.joinPath(folder, name);
+      const mtime = await vscode.workspace.fs.stat(uri).then(s => s.mtime, () => 0);
+      found.push({ uri, name, mtime });
+    }
+  }
+  const styl = (n: string): number => Number(/^styl/i.test(n));
+  return found.sort((a, b) => styl(b.name) - styl(a.name) || b.mtime - a.mtime).map(f => f.uri);
+}
+
+/** First local <link rel="stylesheet">; else styl.css / style.css, then another CSS file next to the page; else a new styl.css. */
+async function resolveCss(doc: vscode.TextDocument, masked: string): Promise<CssTarget> {
   const dir = parentOf(doc.uri);
   for (const [tag] of masked.matchAll(/<link\b[^>]*>/gi)) {
     if (!/\bstylesheet\b/i.test(attrOf(tag, 'rel') ?? '')) continue;
     const href = attrOf(tag, 'href')?.trim().replace(/[?#].*$/, '');
     if (!href || /^(?:[a-z][\w+.-]*:|\/\/)/i.test(href)) continue;
-    if (!href.startsWith('/')) return vscode.Uri.joinPath(dir, safeDecodeUri(href));
+    if (!href.startsWith('/')) return { uri: vscode.Uri.joinPath(dir, safeDecodeUri(href)), linked: true };
     const root = vscode.workspace.getWorkspaceFolder(doc.uri);
-    if (root) return vscode.Uri.joinPath(root.uri, safeDecodeUri(href));
+    if (root) return { uri: vscode.Uri.joinPath(root.uri, safeDecodeUri(href)), linked: true };
   }
   for (const name of FALLBACK_CSS) {
     const uri = vscode.Uri.joinPath(dir, name);
-    if (await exists(uri)) return uri;
+    if (await exists(uri)) return { uri, linked: false };
   }
-  return vscode.Uri.joinPath(dir, FALLBACK_CSS[0]);
+  const [nearby] = await nearbyCss(dir);
+  return { uri: nearby ?? vscode.Uri.joinPath(dir, FALLBACK_CSS[0]), linked: false };
+}
+
+/** Where a <link> goes in a page: before </head>, else after <head> or <html>; undefined for fragments (included PHP parts). */
+function linkInsertion(doc: vscode.TextDocument, masked: string, tag: string): { at: vscode.Position; text: string } | undefined {
+  const unit = indentUnit(doc);
+  const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+  const headClose = /<\/head\s*>/i.exec(masked);
+  if (headClose) {
+    const pos = doc.positionAt(headClose.index);
+    const line = doc.lineAt(pos.line).text;
+    if (line.slice(0, pos.character).trim() === '') {
+      const indent = line.slice(0, pos.character);
+      return { at: new vscode.Position(pos.line, 0), text: `${indent}${unit}${tag}${eol}` };
+    }
+    return { at: pos, text: tag };
+  }
+  const open = /<head\b[^>]*>/i.exec(masked) ?? /<html\b[^>]*>/i.exec(masked);
+  if (!open) return undefined;
+  const pos = doc.positionAt(open.index + open[0].length);
+  const indent = /^\s*/.exec(doc.lineAt(pos.line).text)![0];
+  return { at: pos, text: `${eol}${indent}${unit}${tag}` };
 }
 
 const separatorFor = (css: string): string => (css === '' || css.endsWith('\n\n') ? '' : css.endsWith('\n') ? '\n' : '\n\n');
@@ -70,6 +116,8 @@ async function revealRule(uri: vscode.Uri, selector: string): Promise<void> {
 export class CssSync implements vscode.Disposable {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly notified = new Set<string>();
+  /** Pages already asked about a missing <link>, so the question comes once per session. */
+  private readonly linkOffered = new Set<string>();
   private readonly subscriptions: vscode.Disposable[];
   private queue: Promise<void> = Promise.resolve();
 
@@ -133,21 +181,47 @@ export class CssSync implements vscode.Disposable {
     const classes = new Set(markupAttr(text, 'class').filter(settled).flatMap(a => a.value.split(/\s+/)).filter(isCssIdent));
     if (!ids.size && !classes.size && !full) return;
 
-    const cssUri = await resolveCss(doc, masked);
+    const { uri: cssUri, linked } = await resolveCss(doc, masked);
     const cssExists = await exists(cssUri);
     const css = cssExists ? stripCssComments((await vscode.workspace.openTextDocument(cssUri)).getText()) : '';
 
     const missing = [
       ...[...ids].filter(id => !new RegExp(`#${escapeRegExp(id)}\\s*\\{`).test(css)).map(id => `#${id}{\n\n}\n`),
       // Spec: a class counts as present when "\.?<class>\s*\{" matches; "#" and identifier chars must not precede it.
-      ...[...classes].filter(c => !new RegExp(`(?<![\\w#-])\\.?${escapeRegExp(c)}\\s*\\{`).test(css)).map(c => `.${c}{\n\n}\n`),
+      ...[...classes].filter(c => !new RegExp(`(?<![\\w\\u00A0-\\uFFFF#-])\\.?${escapeRegExp(c)}\\s*\\{`).test(css)).map(c => `.${c}{\n\n}\n`),
     ];
     if (missing.length) await appendToCss(cssUri, missing.join('\n'));
     if (full && cssExists) await this.reportOrphans(doc, cssUri, css);
+    if (full && !linked && (missing.length || cssExists)) this.offerLink(doc, cssUri);
+  }
+
+  /** The rules went to a stylesheet the page does not link, so they would not style it: offer to add the <link>. */
+  private offerLink(doc: vscode.TextDocument, cssUri: vscode.Uri): void {
+    const key = doc.uri.toString();
+    if (this.linkOffered.has(key)) return;
+    const href = path.posix.relative(path.posix.dirname(doc.uri.path), cssUri.path);
+    const tag = `<link rel="stylesheet" href="${href}">`;
+    if (!linkInsertion(doc, maskNonMarkup(doc.getText()), tag)) return;
+    this.linkOffered.add(key);
+    const page = path.posix.basename(doc.uri.path);
+    void vscode.window
+      .showInformationMessage(`${page} does not link ${href}, so its rules do not style the page. Add ${tag} to ${page}?`, 'Add Link')
+      .then(async choice => {
+        if (choice !== 'Add Link' || doc.isClosed) return;
+        const masked = maskNonMarkup(doc.getText());
+        if ((await resolveCss(doc, masked)).linked) return;
+        const insertion = linkInsertion(doc, masked, tag);
+        if (!insertion) return;
+        const wasDirty = doc.isDirty;
+        const edit = new vscode.WorkspaceEdit();
+        edit.insert(doc.uri, insertion.at, insertion.text);
+        if ((await guardedEdit(() => vscode.workspace.applyEdit(edit))) && !wasDirty) await doc.save();
+      })
+      .then(undefined, err => this.log.error(`Adding the stylesheet link failed: ${errorMessage(err)}`));
   }
 
   private async reportOrphans(doc: vscode.TextDocument, cssUri: vscode.Uri, css: string): Promise<void> {
-    const cssIds = new Set([...css.matchAll(/#(-?[A-Za-z_][\w-]*)\s*\{/g)].map(m => m[1]));
+    const cssIds = new Set([...css.matchAll(new RegExp(`#(${CSS_IDENT_SOURCE})\\s*\\{`, 'g'))].map(m => m[1]));
     const cssClasses = cssSelectorClasses(css);
     if (!cssIds.size && !cssClasses.size) return;
     const used = await this.siblingHtmlSelectors(doc);

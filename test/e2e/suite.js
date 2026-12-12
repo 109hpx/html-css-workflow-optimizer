@@ -265,6 +265,31 @@ test('CSS sync: a new id and class are appended to styl.css on save', async () =
     .catch(() => { throw new Error(`styl.css is ${JSON.stringify(read('styl.css'))}`); });
 });
 
+test('CSS sync: class and id names with Polish letters are appended', async () => {
+  fs.writeFileSync(path.join(ws, 'styl.css'), 'body{\n}\n');
+  const ed = await open('pl.html', '<link rel="stylesheet" href="styl.css">\n<body>\n\n</body>\n');
+  await ed.edit(b => b.insert(new vscode.Position(2, 0), '<p class="główny środek" id="nagłówek"></p>'));
+  await ed.document.save();
+  await waitFor(() => ['.główny{', '.środek{', '#nagłówek{'].every(s => read('styl.css').includes(s)), 'Polish rules in styl.css')
+    .catch(() => { throw new Error(`styl.css is ${JSON.stringify(read('styl.css'))}`); });
+});
+
+test('CSS sync: a page without <link> uses the stylesheet next to it, and Add Link links it', async () => {
+  fs.mkdirSync(path.join(ws, 'nolink'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'nolink', 'styl4.css'), '* {\n}\n');
+  const ed = await open('nolink/strona.html', '<html>\n<head>\n    <title>T</title>\n</head>\n<body>\n\n</body>\n</html>\n');
+  await vscode.commands.executeCommand('notifications.clearAll');
+  await ed.edit(b => b.insert(new vscode.Position(5, 0), '<section class="lewy"></section>'));
+  await ed.document.save();
+  await waitFor(() => read('nolink/styl4.css').includes('.lewy{'), 'rule in styl4.css')
+    .catch(() => { throw new Error(`styl4.css is ${JSON.stringify(read('nolink/styl4.css'))}`); });
+  assert.ok(!fs.existsSync(path.join(ws, 'nolink', 'styl.css')), 'no stray styl.css');
+  await sleep(600);
+  await acceptPrimary(); // Add Link
+  await waitFor(() => read('nolink/strona.html').includes('    <link rel="stylesheet" href="styl4.css">\n</head>'), 'link in <head>')
+    .catch(() => { throw new Error(`strona.html is ${JSON.stringify(read('nolink/strona.html'))}`); });
+});
+
 test('DOM scaffolding: saving generates the onclick handler from the inputs', async () => {
   const html = fs.readFileSync(path.join(__dirname, '..', '..', 'sandbox', 'test.html'), 'utf8');
   const ed = await open('dom.html', html);
