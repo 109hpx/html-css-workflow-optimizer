@@ -2,7 +2,7 @@
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
   "description": "Eliminates repetitive HTML/CSS boilerplate: smart tag completion, HTML-to-CSS selector sync, DOM handler scaffolding and optional minimalist inline AI refactoring.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "engines": {

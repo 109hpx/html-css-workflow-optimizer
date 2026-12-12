@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
-import { errorMessage, guardedEdit, isEnabled, settings } from '../config';
+import { errorMessage, isEnabled, settings } from '../config';
 import { complete } from './client';
 import { PROVIDER_LABELS } from './credentials';
+import { InlinePreview, normalizeEol } from './inlinePreview';
 
 const SYSTEM_PROMPT = [
   'You are a precise code refactoring engine.',
@@ -10,39 +11,39 @@ const SYSTEM_PROMPT = [
   'Preserve the original language, indentation style and surrounding context compatibility.',
 ].join(' ');
 
-export const PREVIEW_SCHEME = 'workflow-optimizer-preview';
-const previewContents = new Map<string, string>();
-let previewCounter = 0;
+let activePreview: InlinePreview | undefined;
 
-/** Serves the read-only "Original" / "Proposed" documents shown in the preview diff. */
-export const previewContentProvider: vscode.TextDocumentContentProvider = {
-  provideTextDocumentContent: uri => previewContents.get(uri.toString()) ?? '',
-};
-
-/** Opens a side-by-side diff of the whole file: current text vs. text with the AI change applied. */
-async function openPreview(doc: vscode.TextDocument, original: string, proposed: string): Promise<vscode.Uri[]> {
-  const id = ++previewCounter;
-  const name = doc.uri.path.split('/').pop() || 'Untitled';
-  const left = vscode.Uri.from({ scheme: PREVIEW_SCHEME, path: `/${id}/original/${name}` });
-  const right = vscode.Uri.from({ scheme: PREVIEW_SCHEME, path: `/${id}/proposed/${name}` });
-  previewContents.set(left.toString(), original);
-  previewContents.set(right.toString(), proposed);
-  // Match the source language even for untitled files whose name carries no extension.
-  for (const uri of [left, right]) {
-    const preview = await vscode.workspace.openTextDocument(uri);
-    if (preview.languageId !== doc.languageId) await vscode.languages.setTextDocumentLanguage(preview, doc.languageId);
+/** Asks the provider for a rewrite; `rejected` is the previous attempt when the user pressed Redo. */
+async function requestRefactor(doc: vscode.TextDocument, instruction: string, original: string, rejected?: string): Promise<string | undefined> {
+  const provider = PROVIDER_LABELS[settings().aiProvider];
+  const retry = rejected === undefined
+    ? ''
+    : `\n\nThe user rejected this previous attempt:\n${rejected}\n\nDo the same instruction again and produce a different, improved version.`;
+  let raw: string;
+  try {
+    raw = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: rejected === undefined ? `Workflow Optimizer: waiting for ${provider}…` : `Workflow Optimizer: ${provider} is trying again…`,
+        cancellable: true,
+      },
+      (_progress, token) => complete({
+        system: SYSTEM_PROMPT,
+        user: `Language: ${doc.languageId}\nInstruction: ${instruction}\n\nSelected code:\n${original}${retry}`,
+        temperature: rejected === undefined ? 0.2 : 0.7,
+      }, token),
+    );
+  } catch (err) {
+    if (!(err instanceof vscode.CancellationError)) void vscode.window.showErrorMessage(`AI refactor failed: ${errorMessage(err)}`);
+    return undefined;
   }
-  await vscode.commands.executeCommand('vscode.diff', left, right, `AI Refactor: ${name} (Original ↔ Proposed)`, { preview: false });
-  return [left, right];
-}
-
-async function closePreview(uris: vscode.Uri[]): Promise<void> {
-  const keys = new Set(uris.map(u => u.toString()));
-  const tabs = vscode.window.tabGroups.all
-    .flatMap(group => group.tabs)
-    .filter(tab => tab.input instanceof vscode.TabInputTextDiff && keys.has(tab.input.modified.toString()));
-  if (tabs.length) await vscode.window.tabGroups.close(tabs);
-  keys.forEach(key => previewContents.delete(key));
+  const trimmed = raw.replace(/^(?:\r?\n)+|\s+$/g, '');
+  if (!trimmed) {
+    void vscode.window.showWarningMessage('The AI provider returned an empty response.');
+    return undefined;
+  }
+  // Keep the selection's trailing line break so the next line is not joined onto the result.
+  return trimmed + (/\r?\n[ \t]*$/.exec(original)?.[0] ?? '');
 }
 
 export async function aiRefactorCommand(): Promise<void> {
@@ -53,6 +54,10 @@ export async function aiRefactorCommand(): Promise<void> {
     void vscode.window.showWarningMessage('HTML & CSS Workflow Optimizer is disabled (workflowOptimizer.enable).');
     return;
   }
+  // Only one preview at a time: discard an unfinished one before reading the selection.
+  if (activePreview?.isActive) await activePreview.revert();
+  activePreview = undefined;
+
   const selection = editor.selection;
   if (selection.isEmpty) {
     void vscode.window.showWarningMessage('Select the code you want to refactor first.');
@@ -72,53 +77,57 @@ export async function aiRefactorCommand(): Promise<void> {
   if (input === undefined) return;
   const instruction = input.replace(/^\s*@/, '').trim();
 
-  let result: string;
-  try {
-    result = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Workflow Optimizer: waiting for ${PROVIDER_LABELS[settings().aiProvider]}…`, cancellable: true },
-      (_progress, token) => complete({
-        system: SYSTEM_PROMPT,
-        user: `Language: ${doc.languageId}\nInstruction: ${instruction}\n\nSelected code:\n${original}`,
-      }, token),
-    );
-  } catch (err) {
-    if (!(err instanceof vscode.CancellationError)) void vscode.window.showErrorMessage(`AI refactor failed: ${errorMessage(err)}`);
-    return;
-  }
-  result = result.replace(/^(?:\r?\n)+|\s+$/g, '');
-  if (!result) {
-    void vscode.window.showWarningMessage('The AI provider returned an empty response.');
-    return;
-  }
-  if (result === original) {
+  let result = await requestRefactor(doc, instruction, original);
+  if (result === undefined) return;
+  if (normalizeEol(result) === normalizeEol(original)) {
     void vscode.window.showInformationMessage('The AI provider proposed no changes.');
     return;
   }
 
-  let previewUris: vscode.Uri[] | undefined;
-  try {
-    let choice = await vscode.window.showInformationMessage('Do you want to apply the changes?', 'Apply', 'Preview', 'Dismiss');
-    if (choice === 'Preview') {
-      const text = doc.getText();
-      const proposed = text.slice(0, doc.offsetAt(selection.start)) + result + text.slice(doc.offsetAt(selection.end));
-      previewUris = await openPreview(doc, text, proposed);
-      choice = await vscode.window.showInformationMessage('Do you want to apply the changes?', 'Apply', 'Dismiss');
-    }
-    if (choice !== 'Apply') return;
+  if ((await vscode.window.showInformationMessage('Do you want to apply the changes?', 'Preview', 'Dismiss')) !== 'Preview') return;
+  if (doc.isClosed || doc.getText(selection) !== original) {
+    void vscode.window.showWarningMessage('The selected code changed while waiting for the AI response. Nothing was changed.');
+    return;
+  }
 
-    if (doc.isClosed || doc.getText(selection) !== original) {
-      void vscode.window.showWarningMessage('The selected code changed while waiting for the AI response. Changes were not applied.');
+  let range: vscode.Range = selection;
+  for (let attempt = 1; ; attempt++) {
+    const preview = await InlinePreview.show(doc, range, original, result);
+    if (!preview) {
+      void vscode.window.showErrorMessage('Could not show the AI preview in the document.');
       return;
     }
-    const edit = new vscode.WorkspaceEdit();
-    edit.replace(doc.uri, selection, result);
-    if (!(await guardedEdit(() => vscode.workspace.applyEdit(edit)))) {
-      void vscode.window.showErrorMessage('Could not apply the AI changes to the document.');
+    activePreview = preview;
+    preview.reveal();
+
+    const choice = await vscode.window.showInformationMessage(
+      attempt === 1 ? 'Previewing the AI changes in the editor. Apply them?' : `Previewing AI attempt ${attempt}. Apply it?`,
+      'Apply',
+      'Redo',
+    );
+    if (!preview.isActive) return; // Replaced by a newer refactor or the document was closed.
+    if (choice === 'Apply') {
+      preview.accept();
+      activePreview = undefined;
+      return;
     }
-  } finally {
-    if (previewUris) {
-      await closePreview(previewUris);
-      if (!doc.isClosed) await vscode.window.showTextDocument(doc, { viewColumn: editor.viewColumn });
+
+    // Redo or a closed notification: put the original code back first.
+    const restored = await preview.revert();
+    activePreview = undefined;
+    if (!restored) {
+      void vscode.window.showInformationMessage('You edited the previewed code, so it was kept as is.');
+      return;
     }
+    if (choice !== 'Redo') return;
+
+    const next = await requestRefactor(doc, instruction, original, result);
+    if (next === undefined) return;
+    if (doc.isClosed || normalizeEol(doc.getText(restored)) !== normalizeEol(original)) {
+      void vscode.window.showWarningMessage('The code changed while the AI was working. Redo was cancelled.');
+      return;
+    }
+    result = next;
+    range = restored;
   }
 }

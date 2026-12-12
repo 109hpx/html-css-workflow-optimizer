@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { PREVIEW_SCHEME, aiRefactorCommand, previewContentProvider } from './ai/refactor';
+import { aiRefactorCommand } from './ai/refactor';
 import { InlineHelper } from './ai/inline';
 import { selectModelCommand } from './ai/modelPicker';
 import { initCredentials, offerLegacyMigration } from './ai/credentials';
@@ -16,7 +16,6 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     initCredentials(context),
-    vscode.workspace.registerTextDocumentContentProvider(PREVIEW_SCHEME, previewContentProvider),
     log,
     cssSync,
     new TagEditor(),

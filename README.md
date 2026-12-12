@@ -9,7 +9,7 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
 - **Templates** – `@` + Enter in HTML inserts a page skeleton; `#` + Enter in CSS inserts a base stylesheet.
 - **HTML → CSS sync** – appends missing `#id{}` and `.class{}` rules to the linked stylesheet (or `styl.css` / `style.css`) and reports ids and classes no longer used in HTML.
 - **DOM scaffolding** – on save, generates `function Handler(){ let id = document.getElementById("id").value; }` from `<input>` elements above an inline `<script>`.
-- **AI refactoring** – select code, press `Ctrl+Shift+Alt+R`, type `@instruction`, then choose **Apply**, **Preview** (side-by-side diff of the whole file before deciding) or **Dismiss**.
+- **AI refactoring** – select code, press `Ctrl+Shift+Alt+R`, type `@instruction`, then choose **Preview** or **Dismiss**. Preview puts the proposal in the editor, highlighted (hover it to see the original), and asks again: **Apply** keeps it, **Redo** restores the original and asks the AI for a new attempt with the same instruction. Closing the notification restores the original.
 - **Inline helper** – optional AI inline suggestions (`AUTO` or `MANUAL`).
 
 ## API keys
