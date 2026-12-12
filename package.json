@@ -1,8 +1,8 @@
 {
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
-  "description": "Eliminates repetitive HTML/CSS boilerplate: smart tag completion, HTML-to-CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer for rewriting selected code.",
-  "version": "0.6.1",
+  "description": "Removes HTML/CSS boilerplate: tag snippets and templates, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
+  "version": "0.7.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -31,6 +31,31 @@
       {
         "command": "workflowOptimizer.enhanceSelection",
         "title": "Enhance Selection",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.attachFiles",
+        "title": "Attach Files to Workflow Enhancer",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.folderAccess",
+        "title": "Workflow Enhancer Folder Access",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.allowFolderAccess",
+        "title": "Allow Workflow Enhancer to Use This Folder",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.revokeFolderAccess",
+        "title": "Revoke Workflow Enhancer Folder Access",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.clearAttachments",
+        "title": "Remove Workflow Enhancer Attachments",
         "category": "Workflow Optimizer"
       },
       {
@@ -84,7 +109,7 @@
         "command": "workflowOptimizer.enhanceSelection",
         "key": "ctrl+shift+alt+r",
         "mac": "cmd+shift+alt+r",
-        "when": "editorTextFocus && editorHasSelection && !editorReadonly"
+        "when": "editorTextFocus && !editorReadonly"
       },
       {
         "command": "workflowOptimizer.triggerInlineHelper",
@@ -211,13 +236,40 @@
           "minimum": 0,
           "order": 11,
           "description": "AUTO mode: how long to wait after typing stops before a line suggestion is shown (in ms, default 700)."
+        },
+        "workflowOptimizer.contextLimit": {
+          "type": "number",
+          "default": 20000,
+          "minimum": 2000,
+          "order": 12,
+          "description": "Workflow Enhancer: the most characters of project files and attachments sent with one request (default 20000, about 5000 tokens). Lower it if a provider rejects requests as too large; raise it for bigger projects or documents."
         }
       }
+    },
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "workflowOptimizer.allowFolderAccess",
+          "when": "explorerResourceIsFolder && config.workflowOptimizer.enable",
+          "group": "7_workflowOptimizer@1"
+        },
+        {
+          "command": "workflowOptimizer.attachFiles",
+          "when": "!explorerResourceIsFolder && config.workflowOptimizer.enable",
+          "group": "7_workflowOptimizer@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "workflowOptimizer.allowFolderAccess",
+          "when": "false"
+        }
+      ]
     }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ && node scripts/copy-vendor.js",
     "watch": "tsc -watch -p ./",
     "package": "vsce package --allow-missing-repository --no-dependencies",
     "test:e2e": "npm run compile && node test/e2e/run.js"
@@ -226,6 +278,7 @@
     "@types/node": "^20.14.0",
     "@types/vscode": "^1.90.0",
     "@vscode/vsce": "^4.1.1",
+    "pdfjs-dist": "6.5.438",
     "typescript": "^5.6.0"
   }
 }

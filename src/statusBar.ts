@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import { AiProvider, EnhancerMode, PROVIDERS, PROVIDER_LABELS, Settings, isEnabled, setMode, setProvider, settings, updateSetting } from './config';
+import { attachmentName, attachments, manageAttachments, onDidChangeAttachments } from './ai/attachments';
 import { storedKey } from './ai/credentials';
+import { allowedFolder, folderAccessCommand, folderName, onDidChangeFolderAccess } from './ai/folderAccess';
 import { FALLBACK_CHAIN, fallbackStatus, inlineProvider } from './ai/routing';
 
 const DIMMED = new vscode.ThemeColor('disabledForeground');
@@ -130,6 +132,18 @@ async function enhancerItems(): Promise<MenuItem[]> {
     { label: `$(settings) Enhancer Mode: ${s.enhancerMode}`, description: 'pick to change', open: pickMode },
     ...(await providerItems(s)),
     { label: `$(sparkle) Inline suggestions: ${PROVIDER_LABELS[inlineProvider(s)]}`, description: 'set by Enhancer Mode' },
+    separator('Context'),
+    (() => {
+      const folder = allowedFolder();
+      return folder
+        ? { label: `$(folder-opened) Folder access: ${folderName(folder)}`, description: 'read & write until VS Code is closed · pick to change', open: () => folderAccessCommand() }
+        : { label: '$(folder) Folder access: not allowed', description: 'only the current file is changed · pick to allow', open: () => folderAccessCommand() };
+    })(),
+    {
+      label: `$(attach) Attachments: ${attachments().length || 'none'}`,
+      description: attachments().length ? attachments().map(attachmentName).join(', ') : 'pick to attach PDF, TXT and other files',
+      open: manageAttachments,
+    },
     separator('Settings'),
     { label: '$(key) Set API Key…', open: () => vscode.commands.executeCommand('workflowOptimizer.setApiKey'), close: true },
   ];
@@ -200,6 +214,8 @@ export class StatusBar implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration(e => {
         if (e.affectsConfiguration('workflowOptimizer')) this.refresh();
       }),
+      onDidChangeFolderAccess(() => this.refresh()),
+      onDidChangeAttachments(() => this.refresh()),
     ];
     this.refresh();
   }
@@ -211,7 +227,8 @@ export class StatusBar implements vscode.Disposable {
       this.inline.hide();
       return;
     }
-    this.enhancer.tooltip = `Workflow Enhancer: ${s.enableEnhancer ? 'Enabled' : 'Disabled'}\nMode: ${s.enhancerMode} · ${modeSummary(s.enhancerMode, s.provider)}`;
+    this.enhancer.tooltip = `Workflow Enhancer: ${s.enableEnhancer ? 'Enabled' : 'Disabled'}\nMode: ${s.enhancerMode} · ${modeSummary(s.enhancerMode, s.provider)}` +
+      `\nFolder: ${allowedFolder() ? `${folderName(allowedFolder()!)} (read & write)` : 'not allowed'}${attachments().length ? ` · ${attachments().length} attached` : ''}`;
     this.enhancer.color = s.enableEnhancer ? undefined : DIMMED;
     this.inline.tooltip = `Inline helper: ${onOff(s.enableInlineHelper)} · ${PROVIDER_LABELS[inlineProvider(s)]}\nTrigger: ${s.inlineTriggerMode} · ${s.inlineDelayMs} ms`;
     this.inline.color = s.enableInlineHelper ? undefined : DIMMED;

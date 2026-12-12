@@ -102,6 +102,9 @@ function httpError(provider: AiProvider, status: number, raw: string, data: any,
   if (status === 429 || LIMIT_TEXT.test(text)) {
     return new AiError(`${label} reached its usage limit (HTTP ${status}): ${text}`, undefined, 'limit', retryAfter(headers, data));
   }
+  if (status === 413 || /request too large|context.?length|maximum context|too many tokens|reduce (?:the length|your message)/i.test(text)) {
+    return new AiError(`${label} rejected the request as too large (HTTP ${status}). Lower Context Limit in the settings or attach fewer files.`, undefined, 'unavailable');
+  }
   if (status === 401 || status === 403 || /api.?key/i.test(text)) {
     return new AiError(`HTTP ${status}: ${text} The ${label} key may be revoked or belong to another provider. ${SET_KEY_HINT}`, 'setApiKey');
   }
@@ -249,6 +252,9 @@ export async function complete(req: AiRequest, token: vscode.CancellationToken, 
       if (token.isCancellationRequested) throw new vscode.CancellationError();
       if (err instanceof AiError) throw err;
       const text = maskProviderText(errorMessage(err), label);
+      if (/token limit|too large|context.?length|too many tokens/i.test(text)) {
+        throw new AiError(`${label} rejected the request as too large. Lower Context Limit in the settings or attach fewer files.`, undefined, 'unavailable');
+      }
       if (LIMIT_TEXT.test(text)) throw new AiError(`${label} reached its usage limit: ${text}`, undefined, 'limit');
       if ((err as { code?: string }).code === 'NoPermissions') {
         throw new AiError(`${label} access was not allowed for this extension: ${text}`, undefined, 'unavailable');

@@ -1,15 +1,42 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { PROVIDER_LABELS, errorMessage, isEnabled, settings, updateSetting } from '../config';
+import { EnhancerAnswer, parseAnswer } from './answerFormat';
+import { attachmentName, attachments, manageAttachments } from './attachments';
 import { AiError } from './client';
-import { completeForEnhancer } from './routing';
+import { FileChange, applyChanges, closeChanges, planChanges, showChanges } from './fileChanges';
+import { allowedFolder, ensureFolderAccess, folderAccessCommand, folderName, isInside, relativePath } from './folderAccess';
 import { InlinePreview, normalizeEol } from './inlinePreview';
+import { buildContext } from './projectContext';
+import { completeForEnhancer } from './routing';
 
-const SYSTEM_PROMPT = [
+const SINGLE_FILE_PROMPT = [
   'You are a precise code refactoring engine.',
   'Rewrite the provided code according to the instruction.',
-  'Return ONLY the raw code that replaces the selection: no explanations, no markdown, no code fences (```).',
+  'Return ONLY the raw code that replaces the selection (or that is inserted at the cursor when nothing is selected):',
+  'no explanations, no markdown, no code fences (```).',
   'Preserve the original language, indentation style and surrounding context compatibility.',
+  'No other files can be created: when the instruction needs CSS or JavaScript in an HTML file, put it in <style> and <script> elements inside the returned code.',
+  'Attachments, if any, are reference material for the task.',
 ].join(' ');
+
+const FOLDER_PROMPT = [
+  'You are a precise web development assistant working on a project folder in VS Code.',
+  'Carry out the instruction. You may change the selected code, create new files and overwrite existing files of the project folder.',
+  'Answer ONLY with blocks in this exact format, with nothing before or between them:',
+  '@@@ SELECTION',
+  '<the code that replaces the selected code; when nothing is selected, the code to insert at the cursor>',
+  '@@@ FILE <path relative to the project folder, for example css/style.css>',
+  '<the complete content of that file>',
+  'Rules:',
+  '- Leave out the SELECTION block when the selected code stays as it is; add one FILE block per file to create or overwrite.',
+  '- Put CSS in .css files and JavaScript in .js files unless the instruction asks for inline code, and link new files from the HTML page: <link rel="stylesheet" href="…"> in <head> and <script src="…" defer></script>. href and src are relative to the HTML file.',
+  '- To change the current file outside the selection (for example to add a <link> to <head>), return the whole current file in a FILE block instead of a SELECTION block.',
+  '- A FILE block replaces the whole file: write its complete content and keep the existing code that should stay.',
+  '- Only create or change the files the instruction needs. Preserve indentation style.',
+  '- No explanations, no markdown, no code fences.',
+  'Project files, the current file and attachments follow the instruction as reference.',
+].join('\n');
 
 const FIX_ACTIONS = {
   setApiKey: { label: 'Set API Key', command: 'workflowOptimizer.setApiKey' },
@@ -18,18 +45,46 @@ const FIX_ACTIONS = {
 
 let activePreview: InlinePreview | undefined;
 
+interface EnhanceRequest {
+  doc: vscode.TextDocument;
+  /** The selection; updated after a Redo restored the original code. */
+  selection: vscode.Range;
+  original: string;
+  instruction: string;
+  /** The folder Workflow Enhancer may read and write; undefined: only the current file. */
+  folder: vscode.Uri | undefined;
+}
+
+function userMessage(req: EnhanceRequest, context: string, rejected?: string): string {
+  const { doc, selection, original, instruction, folder } = req;
+  const lines = [`Language: ${doc.languageId}`];
+  if (folder) {
+    const name = isInside(folder, doc.uri) ? relativePath(folder, doc.uri) : path.basename(doc.uri.fsPath);
+    lines.push(`Current file: ${name}`);
+  }
+  lines.push(`Instruction: ${instruction}`, '');
+  lines.push(selection.isEmpty
+    ? `Nothing is selected; the cursor is at line ${selection.start.line + 1}, column ${selection.start.character + 1}.`
+    : `Selected code:\n${original}`);
+  if (context) lines.push('', context);
+  if (rejected !== undefined) {
+    lines.push('', `The user rejected this previous answer:\n${rejected}\n\nFollow the same instruction again and produce a different, improved answer.`);
+  }
+  return lines.join('\n');
+}
+
 /**
- * Asks the provider for a rewrite; `rejected` is the previous attempt when the user pressed Redo.
+ * Asks the provider; `rejected` is the previous answer when the user pressed Redo.
  * A failed or empty response offers Retry (and a fix such as Set API Key when one applies).
  */
-async function requestRefactor(doc: vscode.TextDocument, instruction: string, original: string, rejected?: string): Promise<string | undefined> {
-  const retry = rejected === undefined
-    ? ''
-    : `\n\nThe user rejected this previous attempt:\n${rejected}\n\nDo the same instruction again and produce a different, improved version.`;
+async function requestAnswer(req: EnhanceRequest, rejected?: string): Promise<{ answer: EnhancerAnswer; raw: string } | undefined> {
   for (;;) {
     let failure: string;
     let fix: (typeof FIX_ACTIONS)[keyof typeof FIX_ACTIONS] | undefined;
     try {
+      const s = settings(req.doc);
+      const context = await buildContext(req.doc, req.selection, req.folder, s.contextLimit);
+      if (context.warnings.length) void vscode.window.showWarningMessage(`Workflow Enhancer: ${context.warnings.join(' ')}`);
       const answer = await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
@@ -37,18 +92,17 @@ async function requestRefactor(doc: vscode.TextDocument, instruction: string, or
           cancellable: true,
         },
         (_progress, token) => completeForEnhancer({
-          system: SYSTEM_PROMPT,
-          user: `Language: ${doc.languageId}\nInstruction: ${instruction}\n\nSelected code:\n${original}${retry}`,
+          system: req.folder ? FOLDER_PROMPT : SINGLE_FILE_PROMPT,
+          user: userMessage(req, context.text, rejected),
           temperature: rejected === undefined ? 0.2 : 0.7,
-        }, token, settings(doc)),
+        }, token, s),
       );
       if (answer.limited.length) {
         const names = answer.limited.map(p => PROVIDER_LABELS[p]).join(', ');
         vscode.window.setStatusBarMessage(`Workflow Enhancer: ${names} reached the usage limit, ${PROVIDER_LABELS[answer.provider]} answered.`, 8000);
       }
-      const trimmed = answer.text.replace(/^(?:\r?\n)+|\s+$/g, '');
-      // Keep the selection's trailing line break so the next line is not joined onto the result.
-      if (trimmed) return trimmed + (/\r?\n[ \t]*$/.exec(original)?.[0] ?? '');
+      const parsed = parseAnswer(answer.text);
+      if (parsed.selection !== undefined || parsed.files.length) return { answer: parsed, raw: answer.text };
       failure = 'Workflow Enhancer received an empty response.';
     } catch (err) {
       if (err instanceof vscode.CancellationError) return undefined;
@@ -61,6 +115,136 @@ async function requestRefactor(doc: vscode.TextDocument, instruction: string, or
     if (fix && choice === fix.label) void vscode.commands.executeCommand(fix.command);
     return undefined;
   }
+}
+
+// ---------- Instruction box ----------
+
+const ATTACH_BUTTON: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('attach'), tooltip: 'Attach files (PDF, TXT, …)' };
+const FOLDER_BUTTON: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('folder'), tooltip: 'Folder access' };
+
+const usableFolder = (doc: vscode.TextDocument): vscode.Uri | undefined => {
+  const folder = allowedFolder();
+  return folder && (doc.uri.scheme !== 'file' || isInside(folder, doc.uri)) ? folder : undefined;
+};
+
+function instructionPrompt(doc: vscode.TextDocument, hasSelection: boolean): string {
+  const folder = usableFolder(doc);
+  const context = [
+    folder ? `Folder "${folderName(folder)}": read & write` : 'This file only',
+    attachments().length ? `Attached: ${attachments().map(attachmentName).join(', ')}` : '',
+  ].filter(Boolean).join(' · ');
+  return `Describe the change to ${hasSelection ? 'the selected code' : 'make at the cursor'}. ${context}`;
+}
+
+type BoxResult = { accepted: boolean; value: string; button?: vscode.QuickInputButton } | undefined;
+
+/** The instruction box; its buttons manage attachments and folder access and then bring the box back. */
+async function askInstruction(doc: vscode.TextDocument, hasSelection: boolean): Promise<string | undefined> {
+  let value = '@';
+  for (;;) {
+    const result = await new Promise<BoxResult>(resolve => {
+      const box = vscode.window.createInputBox();
+      let settled = false;
+      const finish = (r: BoxResult): void => {
+        if (settled) return;
+        settled = true;
+        resolve(r);
+        box.dispose();
+      };
+      const hasText = (v: string): boolean => v.replace(/^\s*@/, '').trim().length > 0;
+      // Shown only after an empty Enter, so the prompt line with the folder and attachments stays visible.
+      box.title = 'Workflow Enhancer';
+      box.prompt = instructionPrompt(doc, hasSelection);
+      box.placeholder = '@convert this layout to flexbox';
+      box.value = value;
+      box.valueSelection = [value.length, value.length];
+      box.ignoreFocusOut = true;
+      box.buttons = [ATTACH_BUTTON, FOLDER_BUTTON];
+      box.onDidChangeValue(v => {
+        if (hasText(v)) box.validationMessage = undefined;
+      });
+      box.onDidAccept(() => {
+        if (hasText(box.value)) finish({ accepted: true, value: box.value });
+        else box.validationMessage = 'Type an instruction after "@".';
+      });
+      box.onDidTriggerButton(button => finish({ accepted: false, value: box.value, button }));
+      box.onDidHide(() => finish(undefined));
+      box.show();
+    });
+    if (!result) return undefined;
+    if (result.accepted) return result.value;
+    value = result.value;
+    if (result.button === ATTACH_BUTTON) await manageAttachments();
+    else await folderAccessCommand();
+  }
+}
+
+// ---------- Applying ----------
+
+/** Selection-only answers: the proposal is shown in place; Apply keeps it, Redo asks again. */
+async function previewSelection(req: EnhanceRequest, proposed: string, attempt: number): Promise<'done' | 'redo'> {
+  const { doc } = req;
+  if (attempt === 1 && (await vscode.window.showInformationMessage('Do you want to apply the changes?', 'Preview', 'Dismiss')) !== 'Preview') return 'done';
+  if (doc.isClosed || doc.getText(req.selection) !== req.original) {
+    void vscode.window.showWarningMessage('The selected code changed while Workflow Enhancer was working. Nothing was changed.');
+    return 'done';
+  }
+  const preview = await InlinePreview.show(doc, req.selection, req.original, proposed);
+  if (!preview) {
+    void vscode.window.showErrorMessage('Could not show the preview in the document.');
+    return 'done';
+  }
+  activePreview = preview;
+  preview.reveal();
+
+  const choice = await vscode.window.showInformationMessage(
+    attempt === 1 ? 'Previewing the changes in the editor. Apply them?' : `Previewing attempt ${attempt}. Apply it?`,
+    'Apply',
+    'Redo',
+  );
+  if (!preview.isActive) return 'done'; // Replaced by a newer request or the document was closed.
+  if (choice === 'Apply') {
+    preview.accept();
+    activePreview = undefined;
+    return 'done';
+  }
+  // Redo or a closed notification: put the original code back first.
+  const restored = await preview.revert();
+  activePreview = undefined;
+  if (!restored) {
+    void vscode.window.showInformationMessage('You edited the previewed code, so it was kept as is.');
+    return 'done';
+  }
+  req.selection = restored;
+  return choice === 'Redo' ? 'redo' : 'done';
+}
+
+/** Answers that write files: shown in the changes editor; Apply writes them all, Redo asks again. */
+async function reviewFiles(req: EnhanceRequest, changes: FileChange[]): Promise<'done' | 'redo'> {
+  const count = `${changes.length} file${changes.length === 1 ? '' : 's'}`;
+  await showChanges(changes, req.doc, req.selection);
+  const choice = await vscode.window.showInformationMessage(
+    `Workflow Enhancer proposes changes to ${count}: ${changes.map(c => c.label).join(', ')}. Apply them?`,
+    'Apply',
+    'Redo',
+  );
+  await closeChanges();
+  // The changes editor may have taken the place of the file's preview tab.
+  if (!req.doc.isClosed && !vscode.window.visibleTextEditors.some(e => e.document === req.doc)) {
+    await vscode.window.showTextDocument(req.doc, { selection: req.selection, preview: false });
+  }
+  if (choice === 'Redo') return 'redo';
+  if (choice !== 'Apply') return 'done';
+  if (changes.some(c => c.kind === 'selection') && (req.doc.isClosed || req.doc.getText(req.selection) !== req.original)) {
+    void vscode.window.showWarningMessage('The selected code changed while Workflow Enhancer was working. Nothing was changed.');
+    return 'done';
+  }
+  if (await applyChanges(changes, req.doc, req.selection)) {
+    void vscode.window.showInformationMessage(`Workflow Enhancer changed ${count}.`);
+  } else {
+    void vscode.window.showErrorMessage('Workflow Enhancer could not write the changes.');
+  }
+  return 'done';
 }
 
 /** `preset` (e.g. from a keybinding's "args") skips the instruction prompt. */
@@ -83,75 +267,50 @@ export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
   activePreview = undefined;
 
   const selection = editor.selection;
-  if (selection.isEmpty) {
-    void vscode.window.showWarningMessage('Select the code you want to enhance first.');
-    return;
-  }
   const original = doc.getText(selection);
-
-  const input = typeof preset === 'string' && preset.replace(/^\s*@/, '').trim() ? preset : await vscode.window.showInputBox({
-    title: 'Workflow Enhancer',
-    prompt: 'Describe the change to apply to the selected code.',
-    placeHolder: '@convert this layout to flexbox',
-    value: '@',
-    valueSelection: [1, 1],
-    ignoreFocusOut: true,
-    validateInput: v => (v.replace(/^\s*@/, '').trim() ? undefined : 'Type an instruction after "@".'),
-  });
+  await ensureFolderAccess(doc);
+  const input = typeof preset === 'string' && preset.replace(/^\s*@/, '').trim() ? preset : await askInstruction(doc, !selection.isEmpty);
   if (input === undefined) return;
-  const instruction = input.replace(/^\s*@/, '').trim();
+  const req: EnhanceRequest = {
+    doc,
+    selection,
+    original,
+    instruction: input.replace(/^\s*@/, '').trim(),
+    // Read after the box: its folder button may have changed access.
+    folder: usableFolder(doc),
+  };
 
-  let result = await requestRefactor(doc, instruction, original);
-  if (result === undefined) return;
-  if (normalizeEol(result) === normalizeEol(original)) {
-    void vscode.window.showInformationMessage('Workflow Enhancer proposed no changes.');
-    return;
-  }
-
-  if ((await vscode.window.showInformationMessage('Do you want to apply the changes?', 'Preview', 'Dismiss')) !== 'Preview') return;
-  if (doc.isClosed || doc.getText(selection) !== original) {
-    void vscode.window.showWarningMessage('The selected code changed while Workflow Enhancer was working. Nothing was changed.');
-    return;
-  }
-
-  let range: vscode.Range = selection;
+  let rejected: string | undefined;
   for (let attempt = 1; ; attempt++) {
-    const preview = await InlinePreview.show(doc, range, original, result);
-    if (!preview) {
-      void vscode.window.showErrorMessage('Could not show the preview in the document.');
-      return;
-    }
-    activePreview = preview;
-    preview.reveal();
+    const result = await requestAnswer(req, rejected);
+    if (!result || doc.isClosed) return;
+    const { answer, raw } = result;
+    rejected = raw;
 
-    const choice = await vscode.window.showInformationMessage(
-      attempt === 1 ? 'Previewing the changes in the editor. Apply them?' : `Previewing attempt ${attempt}. Apply it?`,
-      'Apply',
-      'Redo',
-    );
-    if (!preview.isActive) return; // Replaced by a newer request or the document was closed.
-    if (choice === 'Apply') {
-      preview.accept();
-      activePreview = undefined;
-      return;
+    if (req.folder) {
+      const planned = await planChanges(answer, doc, req.original, req.folder);
+      if (planned.refused.length) {
+        void vscode.window.showWarningMessage(`Workflow Enhancer skipped files outside "${folderName(req.folder)}": ${planned.refused.join(', ')}.`);
+      }
+      if (planned.changes.some(c => c.kind !== 'selection')) {
+        if ((await reviewFiles(req, planned.changes)) === 'redo') continue;
+        return;
+      }
+    } else if (answer.files.length) {
+      const choice = await vscode.window.showWarningMessage(
+        `Workflow Enhancer wanted to write ${answer.files.map(f => f.path).join(', ')}, but it may only change this file. Allow folder access and try again.`,
+        'Folder Access',
+      );
+      if (choice === 'Folder Access') await folderAccessCommand();
+      if (answer.selection === undefined) return;
     }
 
-    // Redo or a closed notification: put the original code back first.
-    const restored = await preview.revert();
-    activePreview = undefined;
-    if (!restored) {
-      void vscode.window.showInformationMessage('You edited the previewed code, so it was kept as is.');
+    if (answer.selection === undefined || normalizeEol(answer.selection) === normalizeEol(req.original)) {
+      void vscode.window.showInformationMessage('Workflow Enhancer proposed no changes.');
       return;
     }
-    if (choice !== 'Redo') return;
-
-    const next = await requestRefactor(doc, instruction, original, result);
-    if (next === undefined) return;
-    if (doc.isClosed || normalizeEol(doc.getText(restored)) !== normalizeEol(original)) {
-      void vscode.window.showWarningMessage('The code changed while Workflow Enhancer was working. Redo was cancelled.');
-      return;
-    }
-    result = next;
-    range = restored;
+    // Keep the selection's trailing line break so the next line is not joined onto the result.
+    const proposed = answer.selection.replace(/^(?:\r?\n)+|\s+$/g, '') + (/\r?\n[ \t]*$/.exec(req.original)?.[0] ?? '');
+    if ((await previewSelection(req, proposed, attempt)) !== 'redo') return;
   }
 }

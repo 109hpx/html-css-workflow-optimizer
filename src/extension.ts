@@ -2,7 +2,10 @@ import * as vscode from 'vscode';
 import { enhanceSelectionCommand } from './ai/refactor';
 import { InlineHelper } from './ai/inline';
 import { selectModelCommand } from './ai/modelPicker';
+import { attachFilesCommand, detach, disposeAttachments } from './ai/attachments';
 import { KeyFieldSync, initCredentials } from './ai/credentials';
+import { registerProposalProvider } from './ai/fileChanges';
+import { disposeFolderAccess, folderAccessCommand, revokeFolder } from './ai/folderAccess';
 import { clearApiKeyCommand, setApiKeyCommand, verifyKey } from './ai/keyCommands';
 import { errorMessage, isEnabled, isHtml } from './config';
 import { migrateSettings } from './migrate';
@@ -25,6 +28,9 @@ export function activate(context: vscode.ExtensionContext): void {
     new TemplateOnEnter(),
     new StatusBar(),
     new KeyFieldSync(verifyKey, log),
+    disposeFolderAccess(),
+    registerProposalProvider(),
+    disposeAttachments(),
     vscode.languages.registerCompletionItemProvider({ language: 'html' }, new HtmlCompletionProvider(), '@', '<'),
     vscode.languages.registerCompletionItemProvider({ language: 'css' }, new CssCompletionProvider(), '#'),
     vscode.languages.registerInlineCompletionItemProvider(
@@ -42,6 +48,11 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.commands.registerCommand('workflowOptimizer.enhanceSelection', enhanceSelectionCommand),
+    vscode.commands.registerCommand('workflowOptimizer.attachFiles', attachFilesCommand),
+    vscode.commands.registerCommand('workflowOptimizer.folderAccess', () => folderAccessCommand()),
+    vscode.commands.registerCommand('workflowOptimizer.allowFolderAccess', (target?: unknown) => folderAccessCommand(target)),
+    vscode.commands.registerCommand('workflowOptimizer.revokeFolderAccess', revokeFolder),
+    vscode.commands.registerCommand('workflowOptimizer.clearAttachments', () => detach()),
     vscode.commands.registerCommand('workflowOptimizer.showShortcuts', () => showShortcutsCommand(context)),
     vscode.commands.registerCommand('workflowOptimizer.enhancerMenu', enhancerMenuCommand),
     vscode.commands.registerCommand('workflowOptimizer.inlineHelperMenu', inlineHelperMenuCommand),

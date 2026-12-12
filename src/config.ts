@@ -34,6 +34,8 @@ export interface Settings {
   inlineTriggerMode: 'AUTO' | 'MANUAL';
   inlineDelayMs: number;
   localEndpoint: string;
+  /** Characters of project files and attachments sent with one Workflow Enhancer request. */
+  contextLimit: number;
 }
 
 const explicitValue = <T>(c: vscode.WorkspaceConfiguration, key: string): T | undefined => {
@@ -62,6 +64,7 @@ export function settings(scope?: vscode.ConfigurationScope): Settings {
     inlineTriggerMode: c.get<'AUTO' | 'MANUAL'>('inlineTriggerMode', 'AUTO'),
     inlineDelayMs: Math.max(0, c.get<number>('inlineDelayMs', 700)),
     localEndpoint: c.get<string>(LOCAL_ENDPOINT_KEY, '').trim(),
+    contextLimit: Math.max(2000, c.get<number>('contextLimit', 20000)),
   };
 }
 

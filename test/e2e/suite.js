@@ -60,7 +60,8 @@ const server = http.createServer((req, res) => {
 });
 
 const tests = [];
-const test = (name, fn) => tests.push([name, fn]);
+// WFO_E2E_ONLY=<part of a test name> runs only the matching tests.
+const test = (name, fn) => (!process.env.WFO_E2E_ONLY || name.includes(process.env.WFO_E2E_ONLY)) && tests.push([name, fn]);
 let migration;
 
 test('settings: 0.5.0 provider, endpoint and plain-text key were moved on startup', async () => {
@@ -276,6 +277,8 @@ test('Inline Helper menu ($(code)): toggles "Enable inline helper" and "Trigger 
 
 test('Workflow Enhancer menu ($(remote-explorer)): toggles Status', async () => {
   await set('enableEnhancer', true);
+  // Single-file mode unless a test allows a folder: no "allow folder access?" question.
+  await vscode.commands.executeCommand('workflowOptimizer.revokeFolderAccess');
   await withMenu('workflowOptimizer.enhancerMenu', async () => {
     await acceptItem();
     await waitFor(() => cfg().get('enableEnhancer') === false, 'enhancer disabled', 3000);
@@ -357,6 +360,110 @@ test('Workflow Enhancer: disabled in the menu means no request, and "Enable" tur
   });
   assert.strictEqual(requests.length, 0);
   await waitFor(() => cfg().get('enableEnhancer') === true, 'enhancer re-enabled', 3000);
+});
+
+// ---------- Folder access and attachments ----------
+
+/** A one-page PDF with a text line per entry (Helvetica, no compression). */
+function makePdf(lines) {
+  const content = lines.map((l, i) => `BT /F1 14 Tf 20 ${120 - i * 20} Td (${l}) Tj ET`).join('\n');
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+  ];
+  let out = '%PDF-1.4\n';
+  const offsets = [];
+  objs.forEach((o, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offsets.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('');
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+const PAGE = '<!DOCTYPE html>\n<html>\n<head>\n    <title>T</title>\n</head>\n<body>\n    <div class="box">Hi</div>\n</body>\n</html>\n';
+const LINKED = PAGE.replace('</head>', '    <link rel="stylesheet" href="css/anim.css">\n</head>').replace('</body>', '    <script src="js/app.js" defer></script>\n</body>');
+const FILES_REPLY = [
+  '@@@ FILE page.html', LINKED,
+  '@@@ FILE css/anim.css', '.box{animation:spin 1s linear infinite}',
+  '@@@ FILE js/app.js', "document.querySelector('.box').title = 'hi';",
+  '@@@ FILE ../escape.txt', 'nope',
+].join('\n');
+
+async function enhanceFiles(steps) {
+  const ed = await open('page.html', PAGE);
+  ed.selection = new vscode.Selection(6, 4, 6, 30);
+  await vscode.commands.executeCommand('notifications.clearAll');
+  const done = vscode.commands.executeCommand('workflowOptimizer.enhanceSelection', '@add a spinning animation in its own css file and a script in its own js file');
+  await steps(ed);
+  await done;
+  return ed;
+}
+
+const changesTabOpen = () => vscode.window.tabGroups.all.some(g => g.tabs.some(t => t.label.startsWith('Workflow Enhancer: proposed changes')));
+
+test('folder access: Workflow Enhancer reads the project, shows all changes, and Apply creates and links css/js files', async () => {
+  fs.writeFileSync(path.join(ws, 'base.css'), '.base{margin:0}\n');
+  requests.length = 0;
+  await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
+  replies.push(FILES_REPLY);
+  const ed = await enhanceFiles(async () => {
+    await afterRequest(1);
+    const [system, user] = requests[0].messages.map(m => m.content);
+    assert.ok(system.includes('@@@ FILE'), 'folder prompt');
+    assert.ok(user.includes('PROJECT FILES') && user.includes('CURRENT FILE: page.html'), 'project context');
+    assert.ok(user.includes('⟦SELECTION⟧<div class="box">Hi</div>⟦/SELECTION⟧'), 'selection marked in the current file');
+    assert.ok(user.includes('--- FILE: base.css ---\n.base{margin:0}'), 'other project files are read');
+    await waitFor(changesTabOpen, 'changes editor', 4000);
+    assert.ok(!fs.existsSync(path.join(ws, 'js', 'app.js')), 'nothing written before Apply');
+    await sleep(400);
+    await acceptPrimary(); // Apply
+    await waitFor(() => fs.existsSync(path.join(ws, 'js', 'app.js')), 'js/app.js created', 6000);
+  });
+  assert.strictEqual(read('css/anim.css'), '.box{animation:spin 1s linear infinite}\n');
+  assert.strictEqual(read('js/app.js'), "document.querySelector('.box').title = 'hi';\n");
+  assert.ok(ed.document.getText().includes('<link rel="stylesheet" href="css/anim.css">'), ed.document.getText());
+  assert.ok(ed.document.getText().includes('<script src="js/app.js" defer></script>'));
+  assert.ok(!fs.existsSync(path.join(ws, '..', 'escape.txt')), 'nothing written outside the folder');
+  assert.ok(!changesTabOpen(), 'changes editor closed');
+});
+
+test('folder access: closing the proposal writes nothing', async () => {
+  for (const f of ['css/anim.css', 'js/app.js']) fs.rmSync(path.join(ws, f), { force: true });
+  requests.length = 0;
+  replies.push(FILES_REPLY.replace('anim.css', 'other.css'));
+  await enhanceFiles(async () => {
+    await afterRequest(1);
+    await waitFor(changesTabOpen, 'changes editor', 4000);
+    await sleep(400);
+    await vscode.commands.executeCommand('notifications.clearAll'); // the Apply / Redo notification
+  });
+  assert.ok(!fs.existsSync(path.join(ws, 'css', 'other.css')));
+  assert.ok(!changesTabOpen(), 'changes editor closed');
+  await vscode.commands.executeCommand('workflowOptimizer.revokeFolderAccess');
+});
+
+test('attachments: a PDF and a TXT attached from the Explorer are sent with the request', async () => {
+  fs.writeFileSync(path.join(ws, 'brief.pdf'), makePdf(['Project brief: hero section', 'Accent colour #ff6600']));
+  fs.writeFileSync(path.join(ws, 'notes.txt'), 'Use rounded corners everywhere.');
+  const pdf = vscode.Uri.file(path.join(ws, 'brief.pdf'));
+  const txt = vscode.Uri.file(path.join(ws, 'notes.txt'));
+  await vscode.commands.executeCommand('workflowOptimizer.attachFiles', pdf, [pdf, txt]);
+  requests.length = 0;
+  replies.push('.a{color:#ff6600;border-radius:8px}');
+  const ed = await open('attach.css', '.a{}\n');
+  ed.selection = new vscode.Selection(0, 0, 0, 4);
+  await vscode.commands.executeCommand('notifications.clearAll');
+  const done = vscode.commands.executeCommand('workflowOptimizer.enhanceSelection', '@style it from the brief');
+  await afterRequest(1);
+  await vscode.commands.executeCommand('notifications.clearAll');
+  await done;
+  await vscode.commands.executeCommand('workflowOptimizer.clearAttachments');
+  const user = requests[0].messages[1].content;
+  assert.ok(user.includes('--- ATTACHMENT: brief.pdf ---') && user.includes('Accent colour #ff6600'), user.slice(0, 600));
+  assert.ok(user.includes('--- ATTACHMENT: notes.txt ---') && user.includes('Use rounded corners everywhere.'));
 });
 
 test('Inline helper in Hybrid mode goes to COP, not to the preferred provider', async () => {

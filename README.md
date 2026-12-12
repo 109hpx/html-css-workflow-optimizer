@@ -9,9 +9,10 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
 - **Templates** – `@` + Enter in HTML inserts a page skeleton; `#` + Enter in CSS (or inside an HTML `<style>` block) inserts a base stylesheet. Works whether or not the suggestion list is already open.
 - **HTML → CSS sync** – appends missing `#id{}` and `.class{}` rules to the linked stylesheet (or `styl.css` / `style.css`) and reports ids and classes no longer used in HTML.
 - **DOM scaffolding** – on save, generates `function Handler(){ let id = document.getElementById("id").value; }` from `<input>` elements above an inline `<script>`.
-- **Workflow Enhancer** – select code, press `Ctrl+Shift+Alt+R`, type `@instruction`, then choose **Preview** or **Dismiss**. Preview puts the proposal in the editor, highlighted (hover it to see the original), and asks again: **Apply** keeps it, **Redo** restores the original and asks for a new attempt with the same instruction. Closing the notification restores the original. If a request fails, **Retry** sends it again (plus **Set API Key** or **Select Model** when the error points there).
+- **Workflow Enhancer** – select code (or place the cursor where new code should go), press `Ctrl+Shift+Alt+R`, type `@instruction`, then choose **Preview** or **Dismiss**. Preview puts the proposal in the editor, highlighted (hover it to see the original), and asks again: **Apply** keeps it, **Redo** restores the original and asks for a new attempt with the same instruction. Closing the notification restores the original. If a request fails, **Retry** sends it again (plus **Set API Key** or **Select Model** when the error points there).
+- **Project files and attachments** – with folder access, Workflow Enhancer reads the files in that folder, creates new CSS and JavaScript files and updates existing ones; all changes are reviewed before anything is written. PDF and text files can be attached as extra context. See [Files and context](#files-and-context).
 - **Inline helper** – optional inline suggestions (`AUTO` or `MANUAL`), also while the suggestion list is open. It has its own switch and works whether or not Workflow Enhancer is enabled.
-- **Status bar** – `$(remote-explorer)` opens the Workflow Enhancer menu (status, mode, provider, API key); `$(code)` opens the Inline Helper menu (enable, trigger mode, delay). Toggles change in place.
+- **Status bar** – `$(remote-explorer)` opens the Workflow Enhancer menu (status, mode, provider, folder access, attachments, API key); `$(code)` opens the Inline Helper menu (enable, trigger mode, delay). Toggles change in place.
 
 ## Keyboard shortcuts
 
@@ -19,7 +20,7 @@ Press `Ctrl+Shift+Alt+H` (**Workflow Optimizer: Show Keyboard Shortcuts**) for t
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+Shift+Alt+R` | Workflow Enhancer on the selection |
+| `Ctrl+Shift+Alt+R` | Workflow Enhancer on the selection, or at the cursor |
 | `Ctrl+Shift+Alt+Space` | Inline suggestion at the cursor |
 | `Ctrl+Shift+Alt+H` | Show all shortcuts |
 
@@ -28,6 +29,24 @@ On macOS use `Cmd` instead of `Ctrl`. A keybinding can pass a fixed instruction 
 ```json
 { "key": "ctrl+alt+f", "command": "workflowOptimizer.enhanceSelection", "args": "convert this layout to flexbox" }
 ```
+
+## Files and context
+
+**Folder access.** The first time Workflow Enhancer runs, it asks whether it may read, create and overwrite files in the workspace folder (or the file's folder when no folder is open):
+
+- **Allow** – use that folder.
+- **Choose Folder…** – pick another folder.
+- **Only This File** – work on the current file only, as before; it does not ask again.
+
+The answer is kept in memory until VS Code is closed (or the window is reloaded) and is never saved to disk. Change it at any time from the folder button in the instruction box, the Workflow Enhancer menu (**Folder access**), **Workflow Optimizer: Workflow Enhancer Folder Access**, or by right-clicking a folder in the Explorer → **Allow Workflow Enhancer to Use This Folder**. **Revoke Workflow Enhancer Folder Access** goes back to single-file mode.
+
+With folder access, each request includes the list of project files, the current file with the selection marked, and the most relevant other files: stylesheets and scripts linked from the current page first, then pages that use the current stylesheet or script, then the nearest other text files. `node_modules`, `.git`, `out`, `dist`, `build`, `vendor` and hidden folders are skipped. The answer can then replace the selection, create files (for example `css/animations.css`, `js/app.js`) and overwrite existing ones, adding the `<link>` and `<script>` tags they need. Paths outside the allowed folder are refused.
+
+**Review.** Proposals that touch files open in one **Workflow Enhancer: proposed changes** editor that compares every file with its current content (new files against an empty one). **Apply** writes them all, **Redo** asks for a new attempt with the same instruction, and closing the notification writes nothing. Files that were not open are saved; files open in the editor are left for you to save (`Ctrl+Z` undoes the change there). Without folder access, CSS and JavaScript are put inside the HTML (`<style>`, `<script>`), and an answer that still asks for separate files offers to allow a folder.
+
+**Attachments.** Attach PDF and text files (`.txt`, `.md`, `.csv`, `.json`, `.html`, `.css`, `.js`, …) with the paperclip button in the instruction box, the Workflow Enhancer menu (**Attachments**), **Workflow Optimizer: Attach Files to Workflow Enhancer**, or by right-clicking files in the Explorer. They are sent with every request until removed (**Remove Workflow Enhancer Attachments**) or VS Code is closed. PDF text is read locally with Mozilla PDF.js; scanned PDFs contain only images and have no text to read.
+
+**Context Limit.** `workflowOptimizer.contextLimit` caps the characters of project files and attachments sent with a request (default 20,000 ≈ 5,000 tokens). Raise it for larger projects; lower it if a provider rejects requests as too large (GQ's free tier has small per-minute token limits). The instruction and the selected code are always sent. Within the limit come the file list, the current file, then attachments, then other project files; whatever no longer fits is cut or left out, with a warning for attachments.
 
 ## Providers and Enhancer Mode
 
@@ -67,9 +86,10 @@ Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored 
 | `workflowOptimizer.enableInlineHelper` | `true` | Enable the inline helper |
 | `workflowOptimizer.inlineTriggerMode` | `AUTO` | `AUTO` or `MANUAL` |
 | `workflowOptimizer.inlineDelayMs` | `700` | AUTO mode: delay before a line suggestion, in ms |
+| `workflowOptimizer.contextLimit` | `20000` | Characters of project files and attachments sent with a Workflow Enhancer request (min. 2000) |
 
 The extension sets `html.autoClosingTags` to `false` by default to avoid duplicate closing tags.
 
 ## Testing
 
-`npm run test:e2e` runs the end-to-end suite inside the installed VS Code (throwaway profile and workspace, other extensions disabled, providers faked by a local server). Set `VSCODE_EXE` to use another VS Code build.
+`npm run test:e2e` runs the end-to-end suite inside the installed VS Code (throwaway profile and workspace, other extensions disabled, providers faked by a local server). Set `VSCODE_EXE` to use another VS Code build, `WFO_E2E_EXTENSION` to test an extracted `.vsix`, and `WFO_E2E_ONLY` to run only tests whose name contains that text.
