@@ -1,21 +1,21 @@
-import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
-import { AiProvider, Settings, settings } from '../config';
+import { AiProvider, PROVIDER_LABELS, errorMessage, settings } from '../config';
 
 export type KeyedProvider = Exclude<AiProvider, 'copilot'>;
 
-export const KEYED_PROVIDERS: readonly KeyedProvider[] = ['groq', 'gemini-3.5-flash', 'local'];
-export const PROVIDER_LABELS: Readonly<Record<AiProvider, string>> = {
-  'gemini-3.5-flash': 'Gemini',
-  groq: 'Groq',
-  copilot: 'GitHub Copilot',
-  local: 'Local server',
+export const KEYED_PROVIDERS: readonly KeyedProvider[] = ['gemini-3.5-flash', 'groq', 'local'];
+/** Settings fields where a key can be pasted; the value is moved to encrypted storage at once. */
+export const KEY_SETTINGS: Readonly<Record<KeyedProvider, string>> = {
+  'gemini-3.5-flash': 'GEM-3-5-f API Key',
+  groq: 'GQ API Key',
+  local: 'LOCAL API Key',
 };
+/** What a key field shows once its key is in encrypted storage. */
+export const KEY_MARKER = '•••• saved (encrypted)';
 
 const KEY_PREFIXES: readonly [prefix: string, provider: KeyedProvider][] = [['gsk_', 'groq'], ['AIza', 'gemini-3.5-flash']];
 const secretName = (p: AiProvider): string => `workflowOptimizer.apiKey.${p}`;
 const modelStateKey = (p: AiProvider): string => `workflowOptimizer.model.${p}`;
-const DISMISSED_STATE_KEY = 'workflowOptimizer.legacyKeyPromptDismissed';
 
 let secrets: vscode.SecretStorage | undefined;
 let state: vscode.Memento | undefined;
@@ -27,6 +27,8 @@ export function initCredentials(context: vscode.ExtensionContext): vscode.Dispos
   // Keys can change in another window; drop the cached copy so the next read is fresh.
   return secrets.onDidChange(e => cache.delete(e.key));
 }
+
+export const globalState = (): vscode.Memento | undefined => state;
 
 export const providerForKey = (key: string): KeyedProvider | undefined => KEY_PREFIXES.find(([prefix]) => key.startsWith(prefix))?.[1];
 
@@ -49,59 +51,91 @@ export async function storeKey(provider: KeyedProvider, key: string): Promise<vo
   cache.set(name, key);
 }
 
+/** Shows the marker in the provider's key field, or empties the field. */
+export async function setKeyField(provider: KeyedProvider, stored: boolean): Promise<void> {
+  await vscode.workspace.getConfiguration('workflowOptimizer')
+    .update(KEY_SETTINGS[provider], stored ? KEY_MARKER : undefined, vscode.ConfigurationTarget.Global);
+}
+
 export const storedModel = (provider: AiProvider): string => state?.get<string>(modelStateKey(provider)) ?? '';
 
 export async function storeModel(provider: AiProvider, model: string): Promise<void> {
   await state?.update(modelStateKey(provider), model || undefined);
 }
 
-/**
- * Settings with the API key resolved from encrypted storage and the model chosen for this provider.
- * The plain-text `workflowOptimizer.apiKey` is only a fallback, and never sent to a provider it does not belong to.
- */
-export async function effectiveSettings(scope?: vscode.ConfigurationScope, provider?: AiProvider): Promise<Settings> {
-  const s = settings(scope);
-  const aiProvider = provider ?? s.aiProvider;
-  const legacy = s.apiKey && (providerForKey(s.apiKey) ?? aiProvider) === aiProvider ? s.apiKey : '';
+/** Everything a request to one provider needs. */
+export interface ProviderConfig {
+  provider: AiProvider;
+  apiKey: string;
+  model: string;
+  endpoint: string;
+}
+
+export async function providerConfig(provider: AiProvider): Promise<ProviderConfig> {
   return {
-    ...s,
-    aiProvider,
-    apiKey: (await storedKey(aiProvider)) || legacy,
-    model: s.model || storedModel(aiProvider),
+    provider,
+    apiKey: await storedKey(provider),
+    model: storedModel(provider),
+    endpoint: provider === 'local' ? settings().localEndpoint : '',
   };
 }
 
-export async function removeLegacyKey(): Promise<void> {
-  const config = vscode.workspace.getConfiguration('workflowOptimizer');
-  const info = config.inspect<string>('apiKey');
-  if (info?.globalValue !== undefined) await config.update('apiKey', undefined, vscode.ConfigurationTarget.Global);
-  if (info?.workspaceValue !== undefined) await config.update('apiKey', undefined, vscode.ConfigurationTarget.Workspace);
-}
+/**
+ * Watches the GEM / GQ / LOCAL key fields in Settings: a pasted key goes to encrypted storage and the field
+ * shows KEY_MARKER; clearing a field that showed the marker deletes the stored key. The fields are
+ * machine-scoped, so Settings Sync never carries them to another computer.
+ */
+export class KeyFieldSync implements vscode.Disposable {
+  /** Typing in the Settings editor saves after every pause; wait so a half-typed key is not moved. */
+  static settleMs = 1500;
+  private readonly last = new Map<KeyedProvider, string>();
+  private readonly timers = new Map<KeyedProvider, ReturnType<typeof setTimeout>>();
+  private readonly subscription: vscode.Disposable;
 
-/** Offers once per key to move a plain-text key from settings.json into encrypted storage. */
-export async function offerLegacyMigration(): Promise<void> {
-  const s = settings();
-  if (!s.apiKey || !state) return;
-  const provider = providerForKey(s.apiKey) ?? (s.aiProvider === 'copilot' ? undefined : s.aiProvider);
-  if (!provider) return;
-  const fingerprint = createHash('sha256').update(s.apiKey).digest('hex').slice(0, 16);
-  if (state.get(DISMISSED_STATE_KEY) === fingerprint) return;
-
-  const label = PROVIDER_LABELS[provider];
-  const choice = await vscode.window.showInformationMessage(
-    `Workflow Optimizer: your ${label} API key is stored in plain text in settings.json. Move it to encrypted storage?`,
-    'Move',
-    'Not now',
-  );
-  if (choice === 'Not now') {
-    await state.update(DISMISSED_STATE_KEY, fingerprint);
-    return;
+  constructor(private readonly onStored: (provider: KeyedProvider) => Promise<void>, private readonly log: vscode.LogOutputChannel) {
+    for (const p of KEYED_PROVIDERS) this.last.set(p, this.fieldValue(p));
+    this.subscription = vscode.workspace.onDidChangeConfiguration(e => {
+      for (const p of KEYED_PROVIDERS) {
+        if (!e.affectsConfiguration(`workflowOptimizer.${KEY_SETTINGS[p]}`)) continue;
+        clearTimeout(this.timers.get(p));
+        const value = this.fieldValue(p);
+        this.timers.set(p, setTimeout(() => this.sync(p), value && value !== KEY_MARKER ? KeyFieldSync.settleMs : 0));
+      }
+    });
+    // A key pasted into settings.json while the extension was not running.
+    for (const p of KEYED_PROVIDERS) this.sync(p);
   }
-  if (choice !== 'Move') return;
-  const alreadyStored = (await storedKey(provider)) !== '';
-  if (!alreadyStored) await storeKey(provider, s.apiKey);
-  await removeLegacyKey();
-  void vscode.window.showInformationMessage(alreadyStored
-    ? `A ${label} key was already in encrypted storage; the plain-text copy was removed from settings.json.`
-    : `${label} API key moved to encrypted storage and removed from settings.json.`);
+
+  dispose(): void {
+    this.subscription.dispose();
+    for (const timer of this.timers.values()) clearTimeout(timer);
+  }
+
+  private fieldValue(provider: KeyedProvider): string {
+    return (vscode.workspace.getConfiguration('workflowOptimizer').inspect<string>(KEY_SETTINGS[provider])?.globalValue ?? '').trim();
+  }
+
+  private sync(provider: KeyedProvider): void {
+    const value = this.fieldValue(provider);
+    const before = this.last.get(provider) ?? '';
+    this.last.set(provider, value);
+    void this.apply(provider, value, before).catch(err => this.log.error(`API key field sync failed: ${errorMessage(err)}`));
+  }
+
+  private async apply(provider: KeyedProvider, value: string, before: string): Promise<void> {
+    if (value === KEY_MARKER) {
+      // The marker without a stored key (storage was reset): empty the field so it does not mislead.
+      if (!(await storedKey(provider))) await setKeyField(provider, false);
+      return;
+    }
+    const label = PROVIDER_LABELS[provider];
+    if (value) {
+      await storeKey(provider, value);
+      await setKeyField(provider, true);
+      await this.onStored(provider);
+    } else if (before === KEY_MARKER && (await storedKey(provider))) {
+      await storeKey(provider, '');
+      void vscode.window.showInformationMessage(`${label} API key removed from encrypted storage.`);
+    }
+  }
 }

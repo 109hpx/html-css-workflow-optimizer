@@ -37,7 +37,9 @@ async function open(name, content) {
   const file = path.join(ws, name);
   fs.writeFileSync(file, content);
   const doc = await vscode.workspace.openTextDocument(file);
-  return vscode.window.showTextDocument(doc);
+  const ed = await vscode.window.showTextDocument(doc);
+  await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+  return ed;
 }
 const place = (ed, line, ch) => { ed.selection = new vscode.Selection(line, ch, line, ch); };
 const read = name => fs.readFileSync(path.join(ws, name), 'utf8');
@@ -61,8 +63,35 @@ const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
 let migration;
 
-test('settings: the old "aiProvider": "groq" from settings.json was moved to "inlineProvider" on startup', async () => {
-  assert.deepStrictEqual(migration, { inlineProvider: 'groq', aiProvider: undefined });
+test('settings: 0.5.0 provider, endpoint and plain-text key were moved on startup', async () => {
+  assert.deepStrictEqual(migration, {
+    provider: 'GQ',
+    localEndpoint: 'http://localhost:1234/v1/chat/completions',
+    gqKeyField: '•••• saved (encrypted)',
+    inlineProvider: undefined,
+    endpoint: undefined,
+    apiKey: undefined,
+  });
+});
+
+test('settings: new defaults (Enhancer off, Hybrid, COP, threshold 75)', async () => {
+  const d = key => cfg().inspect(key)?.defaultValue;
+  assert.deepStrictEqual(
+    ['enable', 'enableEnhancer', 'enhancerMode', 'fallbackThreshold', 'selected/PreferredProvider', 'enableInlineHelper', 'inlineTriggerMode', 'inlineDelayMs'].map(d),
+    [true, false, 'Hybrid', 75, 'COP', true, 'AUTO', 700],
+  );
+});
+
+test('settings: a key pasted into "LOCAL API Key" moves to encrypted storage and is verified', async () => {
+  await vscode.commands.executeCommand('notifications.clearAll');
+  replies.push({ status: 200, body: { data: [{ id: 'm1' }, { id: 'm2' }] } });
+  requests.length = 0;
+  await set('LOCAL API Key', 'local-e2e-key');
+  await waitFor(() => cfg().inspect('LOCAL API Key')?.globalValue === '•••• saved (encrypted)', 'marker in the field', 6000);
+  await afterRequest(1); // the verification lists the LOCAL models with the stored key
+  await set('LOCAL API Key', undefined);
+  await sleep(800); // the "removed" notification
+  assert.strictEqual(cfg().inspect('LOCAL API Key')?.globalValue, undefined);
 });
 
 // ---------- Templates and snippets ----------
@@ -246,13 +275,25 @@ test('Inline Helper menu ($(code)): toggles "Enable inline helper" and "Trigger 
 });
 
 test('Workflow Enhancer menu ($(remote-explorer)): toggles Status', async () => {
-  await set('enableEnhancer', undefined);
+  await set('enableEnhancer', true);
   await withMenu('workflowOptimizer.enhancerMenu', async () => {
     await acceptItem();
     await waitFor(() => cfg().get('enableEnhancer') === false, 'enhancer disabled', 3000);
     await sleep(300);
     await acceptItem();
     await waitFor(() => cfg().get('enableEnhancer') === true, 'enhancer enabled', 3000);
+  });
+});
+
+test('Workflow Enhancer menu: "Enhancer Mode" opens the mode picker and changes the mode', async () => {
+  await set('enhancerMode', 'Hybrid');
+  await withMenu('workflowOptimizer.enhancerMenu', async () => {
+    await nextItem(); // Enhancer Mode
+    await acceptItem();
+    await sleep(700);
+    await acceptItem(); // first entry: Select
+    await waitFor(() => cfg().get('enhancerMode') === 'Select', 'Select mode', 3000);
+    await sleep(500); // the menu reopens
   });
 });
 
@@ -269,10 +310,10 @@ async function enhance(ed, steps) {
   await steps();
   await done;
 }
-const afterRequest = async n => {
+async function afterRequest(n) {
   await waitFor(() => requests.length >= n, `request ${n}`);
   await sleep(500);
-};
+}
 
 test('Workflow Enhancer: Preview shows the code in the editor, Apply keeps it', async () => {
   requests.length = 0;
@@ -316,6 +357,19 @@ test('Workflow Enhancer: disabled in the menu means no request, and "Enable" tur
   });
   assert.strictEqual(requests.length, 0);
   await waitFor(() => cfg().get('enableEnhancer') === true, 'enhancer re-enabled', 3000);
+});
+
+test('Inline helper in Hybrid mode goes to COP, not to the preferred provider', async () => {
+  requests.length = 0;
+  await set('enhancerMode', 'Hybrid');
+  await set('inlineTriggerMode', 'MANUAL');
+  const ed = await open('hybrid.html', '<ul>\n    ');
+  place(ed, 1, 4);
+  await vscode.commands.executeCommand('workflowOptimizer.triggerInlineHelper');
+  await sleep(1500);
+  assert.strictEqual(requests.length, 0);
+  await set('inlineTriggerMode', undefined);
+  await set('enhancerMode', 'Select');
 });
 
 test('Inline helper: Trigger Inline Helper shows a suggestion that Tab-commit inserts', async () => {
@@ -362,11 +416,22 @@ exports.run = async function run() {
   assert.ok(ext, 'extension not loaded');
   await ext.activate();
   const userValue = key => cfg().inspect(key)?.globalValue;
-  await waitFor(() => userValue('aiProvider') === undefined, 'provider migration').catch(() => {});
-  migration = { inlineProvider: userValue('inlineProvider'), aiProvider: userValue('aiProvider') };
+  await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+  await waitFor(() => userValue('apiKey') === undefined && userValue('GQ API Key'), 'settings migration', 20000).catch(() => {});
+  migration = {
+    provider: userValue('selected/PreferredProvider'),
+    localEndpoint: userValue('LOCAL Endpoint'),
+    gqKeyField: userValue('GQ API Key'),
+    inlineProvider: userValue('inlineProvider'),
+    endpoint: userValue('endpoint'),
+    apiKey: userValue('apiKey'),
+  };
   await new Promise(r => server.listen(0, '127.0.0.1', r));
-  await set('inlineProvider', 'local');
-  await set('endpoint', `http://127.0.0.1:${server.address().port}/v1/chat/completions`);
+  // Everything below talks to the fake server only: Select mode with LOCAL.
+  await set('enhancerMode', 'Select');
+  await set('selected/PreferredProvider', 'LOCAL');
+  await set('LOCAL Endpoint', `http://127.0.0.1:${server.address().port}/v1/chat/completions`);
+  await set('enableEnhancer', true);
   say(`VS Code ${vscode.version}, extension ${ext.packageJSON.version}`);
 
   let failed = 0;

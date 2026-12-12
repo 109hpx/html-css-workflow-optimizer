@@ -31,8 +31,13 @@ fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({
   'telemetry.telemetryLevel': 'off',
   'git.enabled': false,
   'files.eol': '\n',
-  // Pre-0.4.0 provider setting: the suite checks that activation moves it to inlineProvider.
-  'workflowOptimizer.aiProvider': 'groq',
+  // A new profile opens the chat view, whose input can take the focus away from the editor being typed into.
+  'workbench.secondarySideBar.defaultVisibility': 'hidden',
+  'chat.disableAIFeatures': true,
+  // 0.5.0 settings: the suite checks that activation moves them to the 0.6.0 ones. The key is a dummy.
+  'workflowOptimizer.inlineProvider': 'groq',
+  'workflowOptimizer.endpoint': 'http://localhost:1234/v1/chat/completions',
+  'workflowOptimizer.apiKey': 'gsk_e2e_dummy_not_a_real_key',
 }, null, 2));
 
 const env = { ...process.env, WFO_E2E_RESULTS: results };

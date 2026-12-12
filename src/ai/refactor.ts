@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
-import { errorMessage, isEnabled, settings, updateSetting } from '../config';
-import { AiError, complete } from './client';
+import { PROVIDER_LABELS, errorMessage, isEnabled, settings, updateSetting } from '../config';
+import { AiError } from './client';
+import { completeForEnhancer } from './routing';
 import { InlinePreview, normalizeEol } from './inlinePreview';
 
 const SYSTEM_PROMPT = [
@@ -29,19 +30,23 @@ async function requestRefactor(doc: vscode.TextDocument, instruction: string, or
     let failure: string;
     let fix: (typeof FIX_ACTIONS)[keyof typeof FIX_ACTIONS] | undefined;
     try {
-      const raw = await vscode.window.withProgress(
+      const answer = await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
           title: rejected === undefined ? 'Workflow Enhancer is working…' : 'Workflow Enhancer is trying again…',
           cancellable: true,
         },
-        (_progress, token) => complete({
+        (_progress, token) => completeForEnhancer({
           system: SYSTEM_PROMPT,
           user: `Language: ${doc.languageId}\nInstruction: ${instruction}\n\nSelected code:\n${original}${retry}`,
           temperature: rejected === undefined ? 0.2 : 0.7,
-        }, token),
+        }, token, settings(doc)),
       );
-      const trimmed = raw.replace(/^(?:\r?\n)+|\s+$/g, '');
+      if (answer.limited.length) {
+        const names = answer.limited.map(p => PROVIDER_LABELS[p]).join(', ');
+        vscode.window.setStatusBarMessage(`Workflow Enhancer: ${names} reached the usage limit, ${PROVIDER_LABELS[answer.provider]} answered.`, 8000);
+      }
+      const trimmed = answer.text.replace(/^(?:\r?\n)+|\s+$/g, '');
       // Keep the selection's trailing line break so the next line is not joined onto the result.
       if (trimmed) return trimmed + (/\r?\n[ \t]*$/.exec(original)?.[0] ?? '');
       failure = 'Workflow Enhancer received an empty response.';

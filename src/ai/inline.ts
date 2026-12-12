@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
-import { errorMessage, settings } from '../config';
+import { PROVIDER_LABELS, errorMessage, settings } from '../config';
 import { complete, providerReady } from './client';
-import { effectiveSettings } from './credentials';
+import { providerConfig } from './credentials';
+import { inlineProvider } from './routing';
 
 const PREFIX_CHARS = 3000;
 const SUFFIX_CHARS = 800;
@@ -38,8 +39,10 @@ export class InlineHelper implements vscode.InlineCompletionItemProvider {
     if (!s.enable || !s.enableInlineHelper) return undefined;
     const manual = ctx.triggerKind === vscode.InlineCompletionTriggerKind.Invoke;
     if (!manual && s.inlineTriggerMode === 'MANUAL') return undefined;
-    if (!providerReady(await effectiveSettings(doc))) {
-      if (manual) vscode.window.setStatusBarMessage('Workflow Optimizer: run "Set API Key" to use the inline helper.', 4000);
+    // Independent of Enable Enhancer; the mode only decides which provider answers.
+    const provider = inlineProvider(s);
+    if (!providerReady(await providerConfig(provider))) {
+      if (manual) vscode.window.setStatusBarMessage(`Workflow Optimizer: run "Set API Key" for ${PROVIDER_LABELS[provider]} to use the inline helper.`, 4000);
       return undefined;
     }
 
@@ -64,7 +67,7 @@ export class InlineHelper implements vscode.InlineCompletionItemProvider {
         user: `Language: ${doc.languageId}\n<before_cursor>\n${prefix}\n</before_cursor>\n<after_cursor>\n${suffix}\n</after_cursor>`,
         maxTokens: 160,
         temperature: 0.1,
-      }, token);
+      }, token, provider);
       if (token.isCancellationRequested) return undefined;
       const linePrefix = (line.slice(0, replaceFrom.character) + chosen).trimStart();
       if (linePrefix && text.startsWith(linePrefix)) text = text.slice(linePrefix.length);

@@ -1,9 +1,8 @@
 import * as vscode from 'vscode';
-import { AiProvider, isEnabled, setProvider, settings, updateSetting } from './config';
-import { defaultModel } from './ai/client';
-import { PROVIDER_LABELS, effectiveSettings } from './ai/credentials';
+import { AiProvider, EnhancerMode, PROVIDERS, PROVIDER_LABELS, Settings, isEnabled, setMode, setProvider, settings, updateSetting } from './config';
+import { storedKey } from './ai/credentials';
+import { FALLBACK_CHAIN, fallbackStatus, inlineProvider } from './ai/routing';
 
-const PROVIDERS: readonly AiProvider[] = ['gemini-3.5-flash', 'groq', 'copilot', 'local'];
 const DIMMED = new vscode.ThemeColor('disabledForeground');
 
 interface MenuItem extends vscode.QuickPickItem {
@@ -21,8 +20,20 @@ const separator = (label: string): MenuItem => ({ label, kind: vscode.QuickPickI
 async function keyState(provider: AiProvider): Promise<string> {
   if (provider === 'copilot') return 'no API key needed';
   if (provider === 'local') return 'API key optional';
-  return (await effectiveSettings(undefined, provider)).apiKey ? 'API key stored' : '$(warning) no API key';
+  return (await storedKey(provider)) ? 'API key stored' : '$(warning) no API key';
 }
+
+const chainText = FALLBACK_CHAIN.map(p => PROVIDER_LABELS[p]).join(' → ');
+
+/** Who does what in each mode, as shown in the mode picker and the tooltip. */
+function modeSummary(mode: EnhancerMode, provider: AiProvider): string {
+  const label = PROVIDER_LABELS[provider];
+  if (mode === 'Select') return `${label} does Workflow Enhancer and inline suggestions`;
+  if (mode === 'Hybrid') return `${label} does Workflow Enhancer · COP does inline suggestions`;
+  return `${chainText}, switching when a usage limit is reached · COP does inline suggestions`;
+}
+
+const providerRole = (mode: EnhancerMode): string => (mode === 'Select' ? 'Selected provider' : 'Preferred provider');
 
 /** A settings menu that stays open while values are toggled. */
 function showMenu(title: string, build: () => Promise<MenuItem[]>): Promise<void> {
@@ -70,20 +81,45 @@ function showMenu(title: string, build: () => Promise<MenuItem[]>): Promise<void
   });
 }
 
+async function pickMode(): Promise<void> {
+  const s = settings();
+  const modes: EnhancerMode[] = ['Select', 'Hybrid', 'Fallback'];
+  const picked = await vscode.window.showQuickPick(
+    modes.map(mode => ({ label: mode, description: mode === s.enhancerMode ? 'current' : undefined, detail: modeSummary(mode, s.provider), mode })),
+    { title: 'Workflow Enhancer: Enhancer Mode', placeHolder: `Current: ${s.enhancerMode}` },
+  );
+  if (picked && picked.mode !== s.enhancerMode) await setMode(picked.mode);
+}
+
 async function pickProvider(): Promise<void> {
-  const current = settings().aiProvider;
+  const { provider: current, enhancerMode } = settings();
   const items = await Promise.all(PROVIDERS.map(async p => ({
     label: PROVIDER_LABELS[p],
     description: p === current ? 'current' : undefined,
     detail: await keyState(p),
     provider: p,
   })));
-  const picked = await vscode.window.showQuickPick(items, { title: 'Workflow Enhancer: Provider', placeHolder: `Current: ${PROVIDER_LABELS[current]}` });
+  const picked = await vscode.window.showQuickPick(items, { title: `Workflow Enhancer: ${providerRole(enhancerMode)}`, placeHolder: `Current: ${PROVIDER_LABELS[current]}` });
   if (picked && picked.provider !== current) await setProvider(picked.provider);
 }
 
+async function providerItems(s: Settings): Promise<MenuItem[]> {
+  if (s.enhancerMode !== 'Fallback') {
+    return [{ label: `$(server) ${providerRole(s.enhancerMode)}: ${PROVIDER_LABELS[s.provider]}`, description: await keyState(s.provider), open: pickProvider }];
+  }
+  const { current, limited, usage } = await fallbackStatus(s);
+  const waiting = [
+    ...(limited.length ? [`limit reached: ${limited.map(p => PROVIDER_LABELS[p]).join(', ')}`] : []),
+    ...usage,
+  ].map(t => ` · ${t}`).join('');
+  return [{
+    label: `$(list-ordered) Order: ${chainText}`,
+    description: current ? `now: ${PROVIDER_LABELS[current]}${waiting}` : '$(warning) no provider ready · set an API key',
+  }];
+}
+
 async function enhancerItems(): Promise<MenuItem[]> {
-  const s = await effectiveSettings();
+  const s = settings();
   return [
     separator('Workflow Enhancer'),
     {
@@ -91,17 +127,10 @@ async function enhancerItems(): Promise<MenuItem[]> {
       description: s.enableEnhancer ? 'pick to disable' : 'pick to enable',
       toggle: () => updateSetting('enableEnhancer', !s.enableEnhancer),
     },
-    {
-      label: `$(server) Provider: ${PROVIDER_LABELS[s.aiProvider]}`,
-      description: await keyState(s.aiProvider),
-      open: pickProvider,
-    },
+    { label: `$(settings) Enhancer Mode: ${s.enhancerMode}`, description: 'pick to change', open: pickMode },
+    ...(await providerItems(s)),
+    { label: `$(sparkle) Inline suggestions: ${PROVIDER_LABELS[inlineProvider(s)]}`, description: 'set by Enhancer Mode' },
     separator('Settings'),
-    {
-      label: `$(symbol-property) Model: ${s.model || defaultModel(s)}`,
-      description: s.model ? undefined : 'provider default',
-      open: () => vscode.commands.executeCommand('workflowOptimizer.selectModel'),
-    },
     { label: '$(key) Set API Key…', open: () => vscode.commands.executeCommand('workflowOptimizer.setApiKey'), close: true },
   ];
 }
@@ -182,9 +211,9 @@ export class StatusBar implements vscode.Disposable {
       this.inline.hide();
       return;
     }
-    this.enhancer.tooltip = `Workflow Enhancer: ${s.enableEnhancer ? 'Enabled' : 'Disabled'}\nProvider: ${PROVIDER_LABELS[s.aiProvider]}`;
+    this.enhancer.tooltip = `Workflow Enhancer: ${s.enableEnhancer ? 'Enabled' : 'Disabled'}\nMode: ${s.enhancerMode} · ${modeSummary(s.enhancerMode, s.provider)}`;
     this.enhancer.color = s.enableEnhancer ? undefined : DIMMED;
-    this.inline.tooltip = `Inline helper: ${onOff(s.enableInlineHelper)}\nTrigger: ${s.inlineTriggerMode} · ${s.inlineDelayMs} ms`;
+    this.inline.tooltip = `Inline helper: ${onOff(s.enableInlineHelper)} · ${PROVIDER_LABELS[inlineProvider(s)]}\nTrigger: ${s.inlineTriggerMode} · ${s.inlineDelayMs} ms`;
     this.inline.color = s.enableInlineHelper ? undefined : DIMMED;
     this.enhancer.show();
     this.inline.show();

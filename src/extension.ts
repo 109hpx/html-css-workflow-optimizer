@@ -2,9 +2,10 @@ import * as vscode from 'vscode';
 import { enhanceSelectionCommand } from './ai/refactor';
 import { InlineHelper } from './ai/inline';
 import { selectModelCommand } from './ai/modelPicker';
-import { initCredentials, offerLegacyMigration } from './ai/credentials';
-import { clearApiKeyCommand, setApiKeyCommand } from './ai/keyCommands';
-import { errorMessage, isEnabled, isHtml, migrateProviderSetting } from './config';
+import { KeyFieldSync, initCredentials } from './ai/credentials';
+import { clearApiKeyCommand, setApiKeyCommand, verifyKey } from './ai/keyCommands';
+import { errorMessage, isEnabled, isHtml } from './config';
+import { migrateSettings } from './migrate';
 import { showShortcutsCommand } from './help';
 import { StatusBar, enhancerMenuCommand, inlineHelperMenuCommand } from './statusBar';
 import { CssCompletionProvider, HtmlCompletionProvider, TemplateOnEnter } from './html/completion';
@@ -23,6 +24,7 @@ export function activate(context: vscode.ExtensionContext): void {
     new TagEditor(),
     new TemplateOnEnter(),
     new StatusBar(),
+    new KeyFieldSync(verifyKey, log),
     vscode.languages.registerCompletionItemProvider({ language: 'html' }, new HtmlCompletionProvider(), '@', '<'),
     vscode.languages.registerCompletionItemProvider({ language: 'css' }, new CssCompletionProvider(), '#'),
     vscode.languages.registerInlineCompletionItemProvider(
@@ -64,10 +66,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
   );
 
-  void migrateProviderSetting().catch(err => log.error(`Provider setting migration failed: ${errorMessage(err)}`));
-  if (isEnabled()) {
-    void offerLegacyMigration().catch(err => log.error(`API key migration failed: ${errorMessage(err)}`));
-  }
+  void migrateSettings().catch(err => log.error(`Settings migration failed: ${errorMessage(err)}`));
 }
 
 export function deactivate(): void {}

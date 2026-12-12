@@ -2,7 +2,7 @@
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
   "description": "Eliminates repetitive HTML/CSS boilerplate: smart tag completion, HTML-to-CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer for rewriting selected code.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -112,50 +112,84 @@
         },
         "workflowOptimizer.enableEnhancer": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "order": 1,
-          "description": "Enable Workflow Enhancer (Enhance Selection)."
+          "description": "Enable Workflow Enhancer (Enhance Selection). Inline suggestions have their own switch, Enable Inline Helper."
         },
-        "workflowOptimizer.inlineProvider": {
+        "workflowOptimizer.enhancerMode": {
           "type": "string",
           "enum": [
-            "gemini-3.5-flash",
-            "groq",
-            "copilot",
-            "local"
+            "Select",
+            "Hybrid",
+            "Fallback"
           ],
           "enumDescriptions": [
-            "Google Gemini Flash, default model gemini-flash-latest (requires a Gemini API key).",
-            "Groq OpenAI-compatible API, default model openai/gpt-oss-120b (requires a Groq API key).",
-            "GitHub Copilot via the VS Code Language Model API (no API key required).",
-            "Local OpenAI-compatible server, e.g. Ollama or LM Studio (API key optional)."
+            "The selected provider does Workflow Enhancer and inline suggestions.",
+            "The preferred provider does Workflow Enhancer; COP does inline suggestions.",
+            "Workflow Enhancer uses COP first and switches to GEM-3.5-f, then GQ, when a provider reports that its usage limit is reached. COP does inline suggestions."
           ],
-          "default": "gemini-3.5-flash",
+          "default": "Hybrid",
           "order": 2,
-          "description": "Select the provider used for refactoring and inline suggestions."
+          "description": "Choose which provider does Workflow Enhancer and which does inline suggestions."
         },
-        "workflowOptimizer.aiProvider": {
+        "workflowOptimizer.fallbackThreshold": {
+          "type": "number",
+          "default": 75,
+          "minimum": 1,
+          "maximum": 100,
+          "order": 3,
+          "markdownDescription": "Fallback mode: share of a provider's limit (in %) after which it is moved to the end of the order. It applies only to providers that report their usage in each answer (GQ). The others switch when they report that their limit is reached."
+        },
+        "workflowOptimizer.selected/PreferredProvider": {
           "type": "string",
           "enum": [
-            "gemini-3.5-flash",
-            "groq",
-            "copilot",
-            "local"
+            "GEM-3.5-f",
+            "GQ",
+            "COP",
+            "LOCAL"
           ],
-          "deprecationMessage": "Replaced by Inline Provider (workflowOptimizer.inlineProvider). Your value is moved there automatically."
+          "enumDescriptions": [
+            "Needs a GEM-3.5-f API key.",
+            "Needs a GQ API key.",
+            "Uses your COP sign-in in VS Code; no API key needed.",
+            "A server on this computer (LOCAL Endpoint); API key optional."
+          ],
+          "default": "COP",
+          "order": 4,
+          "description": "Select mode: the provider that does Workflow Enhancer and inline suggestions. Hybrid mode: the provider that does Workflow Enhancer. Not used in Fallback mode."
         },
-        "workflowOptimizer.apiKey": {
+        "workflowOptimizer.GEM-3-5-f API Key": {
           "type": "string",
           "default": "",
-          "order": 3,
-          "description": "Paste your local/provider API key.",
-          "markdownDescription": "Plain-text fallback for your local/provider API key. **Recommended:** use [Set API Key](command:workflowOptimizer.setApiKey) instead, which stores a separate key per provider in VS Code's encrypted secret storage. A key stored that way always takes precedence over this setting."
+          "scope": "machine",
+          "order": 5,
+          "markdownDescription": "Paste your GEM-3.5-f API key here. It is moved to VS Code's encrypted storage at once, and this field then shows `•••• saved (encrypted)`. Clear the field to delete the stored key. You can also use [Set API Key](command:workflowOptimizer.setApiKey)."
+        },
+        "workflowOptimizer.GQ API Key": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "order": 6,
+          "markdownDescription": "Paste your GQ API key here. It is moved to VS Code's encrypted storage at once, and this field then shows `•••• saved (encrypted)`. Clear the field to delete the stored key. You can also use [Set API Key](command:workflowOptimizer.setApiKey)."
+        },
+        "workflowOptimizer.LOCAL API Key": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "order": 7,
+          "markdownDescription": "Paste your LOCAL API key here. It is moved to VS Code's encrypted storage at once, and this field then shows `•••• saved (encrypted)`. Clear the field to delete the stored key. Most LOCAL servers need no key. You can also use [Set API Key](command:workflowOptimizer.setApiKey)."
+        },
+        "workflowOptimizer.LOCAL Endpoint": {
+          "type": "string",
+          "default": "",
+          "order": 8,
+          "description": "Address of the LOCAL server's chat completions endpoint. Leave empty for http://localhost:11434/v1/chat/completions; other servers usually use a different port, e.g. http://localhost:1234/v1/chat/completions."
         },
         "workflowOptimizer.enableInlineHelper": {
           "type": "boolean",
           "default": true,
-          "order": 4,
-          "description": "Enable the inline helper."
+          "order": 9,
+          "description": "Enable the inline helper, whatever the provider and whether or not Workflow Enhancer is enabled."
         },
         "workflowOptimizer.inlineTriggerMode": {
           "type": "string",
@@ -164,31 +198,19 @@
             "MANUAL"
           ],
           "enumDescriptions": [
-            "Suggest automatically while typing (after the configured delay).",
-            "Suggest only when triggered explicitly (Trigger Inline Helper command or Alt+\\)."
+            "Suggest automatically while typing, after Inline Delay Ms.",
+            "Suggest only when triggered (Trigger Inline Helper command or Alt+\\)."
           ],
           "default": "AUTO",
-          "order": 5,
-          "description": "Inline helper trigger."
+          "order": 10,
+          "description": "When the inline helper suggests the rest of a line."
         },
         "workflowOptimizer.inlineDelayMs": {
           "type": "number",
           "default": 700,
           "minimum": 0,
-          "order": 6,
-          "description": "Inline helper delay (in ms, default 700)."
-        },
-        "workflowOptimizer.endpoint": {
-          "type": "string",
-          "default": "",
-          "order": 7,
-          "description": "Advanced: override the provider endpoint URL. Leave empty to use the provider default."
-        },
-        "workflowOptimizer.model": {
-          "type": "string",
-          "default": "",
-          "order": 8,
-          "markdownDescription": "Advanced: force one model id (or Copilot model family) for **every** provider. Leave empty and use [Select Model](command:workflowOptimizer.selectModel) instead, which remembers a model separately for each provider."
+          "order": 11,
+          "description": "AUTO mode: how long to wait after typing stops before a line suggestion is shown (in ms, default 700)."
         }
       }
     }

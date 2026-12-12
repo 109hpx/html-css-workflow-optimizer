@@ -1,49 +1,42 @@
 import * as vscode from 'vscode';
-import { errorMessage, setProvider, settings } from '../config';
+import { PROVIDER_LABELS, errorMessage, setProvider, settings } from '../config';
 import { listModels } from './client';
-import { KEYED_PROVIDERS, KeyedProvider, PROVIDER_LABELS, providerForKey, removeLegacyKey, storeKey, storedKey } from './credentials';
-
-const KEY_PLACEHOLDERS: Readonly<Record<KeyedProvider, string>> = {
-  groq: 'gsk_…',
-  'gemini-3.5-flash': 'AIza…',
-  local: 'Optional; most local servers need no key',
-};
+import { KEYED_PROVIDERS, KeyedProvider, providerForKey, setKeyField, storeKey, storedKey } from './credentials';
 
 async function pickProvider(title: string, onlyWithKey: boolean): Promise<KeyedProvider | undefined> {
-  const active = settings().aiProvider;
+  const preferred = settings().provider;
   const items: (vscode.QuickPickItem & { provider: KeyedProvider })[] = [];
   for (const provider of KEYED_PROVIDERS) {
     const hasKey = (await storedKey(provider)) !== '';
     if (onlyWithKey && !hasKey) continue;
-    items.push({
-      label: PROVIDER_LABELS[provider],
-      description: [hasKey ? 'key stored' : 'no key', provider === active ? 'active provider' : ''].filter(Boolean).join(' · '),
-      provider,
-    });
+    items.push({ label: PROVIDER_LABELS[provider], description: hasKey ? 'key stored' : 'no key', provider });
   }
   if (!items.length) {
     void vscode.window.showInformationMessage('No API keys are stored in encrypted storage.');
     return undefined;
   }
-  items.sort((a, b) => Number(b.provider === active) - Number(a.provider === active));
+  items.sort((a, b) => Number(b.provider === preferred) - Number(a.provider === preferred));
   return (await vscode.window.showQuickPick(items, { title, placeHolder: 'Select a provider' }))?.provider;
 }
 
-async function verifyKey(provider: KeyedProvider): Promise<void> {
+/** Checks a freshly stored key by listing the provider's models; offers to make it the selected provider. */
+export async function verifyKey(provider: KeyedProvider): Promise<void> {
   const label = PROVIDER_LABELS[provider];
   try {
     const models = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Workflow Optimizer: verifying ${label} API key…`, cancellable: true },
+      { location: vscode.ProgressLocation.Notification, title: `Workflow Optimizer: verifying the ${label} API key…`, cancellable: true },
       (_progress, token) => listModels(token, provider),
     );
-    const switchAction = provider !== settings().aiProvider ? [`Use ${label}`] : [];
-    const choice = await vscode.window.showInformationMessage(`${label} API key saved and verified (${models.length} models available).`, ...switchAction);
-    if (choice) {
-      await setProvider(provider);
-    }
+    const s = settings();
+    const switchAction = s.enhancerMode !== 'Fallback' && provider !== s.provider ? [`Use ${label}`] : [];
+    const choice = await vscode.window.showInformationMessage(
+      `${label} API key saved to encrypted storage and verified (${models.length} models available).`,
+      ...switchAction,
+    );
+    if (choice) await setProvider(provider);
   } catch (err) {
     if (!(err instanceof vscode.CancellationError)) {
-      void vscode.window.showWarningMessage(`${label} API key saved, but verification failed: ${errorMessage(err)}`);
+      void vscode.window.showWarningMessage(`${label} API key saved to encrypted storage, but verification failed: ${errorMessage(err)}`);
     }
   }
 }
@@ -57,7 +50,7 @@ export async function setApiKeyCommand(): Promise<void> {
     prompt: provider === 'local'
       ? 'Leave empty to remove the stored key. Stored encrypted by VS Code, never in settings.json.'
       : 'Stored encrypted by VS Code, never in settings.json.',
-    placeHolder: KEY_PLACEHOLDERS[provider],
+    placeHolder: provider === 'local' ? 'Optional; most LOCAL servers need no key' : `Paste the ${label} API key`,
     password: true,
     ignoreFocusOut: true,
     validateInput: value => {
@@ -73,25 +66,18 @@ export async function setApiKeyCommand(): Promise<void> {
 
   const key = input.trim();
   await storeKey(provider, key);
+  await setKeyField(provider, key !== '');
   if (!key) {
     void vscode.window.showInformationMessage(`${label} API key removed.`);
     return;
   }
   await verifyKey(provider);
-
-  if (settings().apiKey) {
-    const choice = await vscode.window.showInformationMessage(
-      'A plain-text API key is still present in settings.json. Remove it?',
-      'Remove',
-      'Keep',
-    );
-    if (choice === 'Remove') await removeLegacyKey();
-  }
 }
 
 export async function clearApiKeyCommand(): Promise<void> {
   const provider = await pickProvider('Workflow Optimizer: Remove API Key', true);
   if (!provider) return;
   await storeKey(provider, '');
+  await setKeyField(provider, false);
   void vscode.window.showInformationMessage(`${PROVIDER_LABELS[provider]} API key removed from encrypted storage.`);
 }

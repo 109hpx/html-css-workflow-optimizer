@@ -1,10 +1,18 @@
 import * as vscode from 'vscode';
-import { AiProvider, Settings, errorMessage, settings } from '../config';
-import { PROVIDER_LABELS, effectiveSettings, providerForKey } from './credentials';
+import { AiProvider, PROVIDER_LABELS, errorMessage, maskProviderText } from '../config';
+import { KeyedProvider, ProviderConfig, providerConfig, providerForKey } from './credentials';
 
+/**
+ * `fix` names the command that resolves the problem. `reason` marks failures Fallback mode skips past:
+ * "limit" (usage limit reached) and "unavailable" (no key, or the provider is not signed in).
+ */
 export class AiError extends Error {
-  /** `fix` names the command that resolves the problem, e.g. a missing or rejected API key. */
-  constructor(message: string, readonly fix?: 'setApiKey' | 'selectModel') {
+  constructor(
+    message: string,
+    readonly fix?: 'setApiKey' | 'selectModel',
+    readonly reason?: 'limit' | 'unavailable',
+    readonly retryAfterMs?: number,
+  ) {
     super(message);
   }
 }
@@ -24,40 +32,88 @@ interface ProviderDefaults {
 
 const REQUEST_TIMEOUT_MS = 60_000;
 
-const DEFAULTS: Record<Exclude<AiProvider, 'copilot'>, ProviderDefaults> = {
-  // The setting value keeps its original name; the API itself has no "gemini-3.5-flash" model id.
+const DEFAULTS: Record<KeyedProvider, ProviderDefaults> = {
   'gemini-3.5-flash': { endpoint: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-flash-latest', needsKey: true },
   groq: { endpoint: 'https://api.groq.com/openai/v1/chat/completions', model: 'openai/gpt-oss-120b', needsKey: true },
   local: { endpoint: 'http://localhost:11434/v1/chat/completions', model: 'llama3.2', needsKey: false },
 };
 
 const SET_KEY_HINT = 'Run "Workflow Optimizer: Set API Key".';
+const LIMIT_TEXT = /RESOURCE_EXHAUSTED|quota|rate.?limit|limit (?:reached|exceeded)|exceeded your|too many requests/i;
+
+const endpointOf = (c: ProviderConfig, d: ProviderDefaults): string => c.endpoint || d.endpoint;
+
+/** Share of its rate limit (in %) a provider reported in its last answer, until that window resets. */
+const usage = new Map<AiProvider, { percent: number; until: number }>();
+
+export function reportedUsage(provider: AiProvider): number | undefined {
+  const u = usage.get(provider);
+  return u && u.until > Date.now() ? u.percent : undefined;
+}
+
+/** "2m59.56s", "7.66s", "250ms" → milliseconds. */
+function parseDuration(text: string | null): number {
+  const units: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
+  let ms = 0;
+  for (const [, n, unit] of (text ?? '').matchAll(/([\d.]+)(ms|h|m|s)/g)) ms += parseFloat(n) * units[unit];
+  return ms;
+}
+
+/** Reads the x-ratelimit-* headers GQ (and some OpenAI-compatible servers) send with every answer. */
+function recordUsage(provider: AiProvider, headers: Headers): void {
+  let percent = -1;
+  let resetMs = 0;
+  for (const kind of ['requests', 'tokens']) {
+    const limit = Number(headers.get(`x-ratelimit-limit-${kind}`));
+    const remaining = headers.get(`x-ratelimit-remaining-${kind}`);
+    if (!(limit > 0) || remaining === null || !Number.isFinite(Number(remaining))) continue;
+    const used = (1 - Number(remaining) / limit) * 100;
+    if (used > percent) {
+      percent = used;
+      resetMs = parseDuration(headers.get(`x-ratelimit-reset-${kind}`));
+    }
+  }
+  if (percent >= 0) usage.set(provider, { percent: Math.round(percent), until: Date.now() + (resetMs || 60_000) });
+}
 
 /** Validates that a usable key is configured for the provider before any request is sent. */
-function assertKey(s: Settings, d: ProviderDefaults): void {
-  const label = PROVIDER_LABELS[s.aiProvider];
-  if (d.needsKey && !s.apiKey) throw new AiError(`No API key stored for ${label}. ${SET_KEY_HINT}`, 'setApiKey');
-  const owner = providerForKey(s.apiKey);
-  if (owner && owner !== s.aiProvider && s.aiProvider !== 'local') {
-    throw new AiError(`The ${label} API key looks like a ${PROVIDER_LABELS[owner]} key. ${SET_KEY_HINT}`, 'setApiKey');
+function assertKey(c: ProviderConfig, d: ProviderDefaults): void {
+  const label = PROVIDER_LABELS[c.provider];
+  if (d.needsKey && !c.apiKey) throw new AiError(`No API key stored for ${label}. ${SET_KEY_HINT}`, 'setApiKey', 'unavailable');
+  const owner = providerForKey(c.apiKey);
+  if (owner && owner !== c.provider && c.provider !== 'local') {
+    throw new AiError(`The ${label} API key looks like a ${PROVIDER_LABELS[owner]} key. ${SET_KEY_HINT}`, 'setApiKey', 'unavailable');
   }
 }
 
-function httpError(status: number, raw: string, data: any): AiError {
+/** Milliseconds until a rate limit lifts, from the Retry-After header or the error body ("retryDelay": "37s"). */
+function retryAfter(headers: Headers | undefined, data: any): number | undefined {
+  const header = Number(headers?.get('retry-after'));
+  if (header > 0) return header * 1000;
+  const delay = (data?.error?.details ?? []).map((d: any) => d?.retryDelay).find((v: unknown) => typeof v === 'string');
+  const seconds = delay ? parseFloat(delay) : NaN;
+  return seconds > 0 ? seconds * 1000 : undefined;
+}
+
+function httpError(provider: AiProvider, status: number, raw: string, data: any, headers?: Headers): AiError {
+  const label = PROVIDER_LABELS[provider];
   const detail = data?.error?.message ?? data?.error ?? raw;
-  const text = String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 300);
+  const text = maskProviderText(String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 300), label);
+  if (status === 429 || LIMIT_TEXT.test(text)) {
+    return new AiError(`${label} reached its usage limit (HTTP ${status}): ${text}`, undefined, 'limit', retryAfter(headers, data));
+  }
   if (status === 401 || status === 403 || /api.?key/i.test(text)) {
-    return new AiError(`HTTP ${status}: ${text} The key may be revoked or belong to another provider. ${SET_KEY_HINT}`, 'setApiKey');
+    return new AiError(`HTTP ${status}: ${text} The ${label} key may be revoked or belong to another provider. ${SET_KEY_HINT}`, 'setApiKey');
   }
   if (status === 404 || /model|decommission/i.test(text)) {
-    return new AiError(`HTTP ${status}: ${text} Run "Workflow Optimizer: Select Model" to pick an available model.`, 'selectModel');
+    return new AiError(`HTTP ${status}: ${text} Run "Workflow Optimizer: Select Model" to pick an available ${label} model.`, 'selectModel');
   }
-  return new AiError(`HTTP ${status}: ${text}`);
+  return new AiError(`${label} answered HTTP ${status}: ${text}`);
 }
 
-/** True when the active provider can be called without prompting the user for configuration. */
-export function providerReady(s: Settings = settings()): boolean {
-  return s.aiProvider === 'copilot' || !DEFAULTS[s.aiProvider].needsKey || s.apiKey !== '';
+/** True when the provider can be called without asking the user for configuration first. */
+export function providerReady(c: ProviderConfig): boolean {
+  return c.provider === 'copilot' || !DEFAULTS[c.provider].needsKey || c.apiKey !== '';
 }
 
 /** Removes a single wrapping markdown fence if the model added one despite instructions. */
@@ -66,7 +122,7 @@ export function stripFences(text: string): string {
   return m ? m[1] : text;
 }
 
-async function postJson(url: string, headers: Record<string, string>, body: unknown, signal: AbortSignal): Promise<any> {
+async function postJson(c: ProviderConfig, url: string, headers: Record<string, string>, body: unknown, signal: AbortSignal): Promise<any> {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal });
   const raw = await res.text();
   let data: any;
@@ -75,15 +131,15 @@ async function postJson(url: string, headers: Record<string, string>, body: unkn
   } catch {
     data = undefined;
   }
-  if (!res.ok) throw httpError(res.status, raw, data);
-  if (data === undefined) throw new AiError('The provider returned a non-JSON response.');
+  if (!res.ok) throw httpError(c.provider, res.status, raw, data, res.headers);
+  recordUsage(c.provider, res.headers);
+  if (data === undefined) throw new AiError(`${PROVIDER_LABELS[c.provider]} returned a non-JSON response.`);
   return data;
 }
 
-async function callGemini(s: Settings, d: ProviderDefaults, req: AiRequest, signal: AbortSignal): Promise<string> {
-  const base = (s.endpoint || d.endpoint).replace(/\/+$/, '');
-  const url = `${base}/models/${encodeURIComponent(s.model || d.model)}:generateContent`;
-  const data = await postJson(url, { 'x-goog-api-key': s.apiKey }, {
+async function callGemini(c: ProviderConfig, d: ProviderDefaults, req: AiRequest, signal: AbortSignal): Promise<string> {
+  const url = `${endpointOf(c, d).replace(/\/+$/, '')}/models/${encodeURIComponent(c.model || d.model)}:generateContent`;
+  const data = await postJson(c, url, { 'x-goog-api-key': c.apiKey }, {
     systemInstruction: { parts: [{ text: req.system }] },
     contents: [{ role: 'user', parts: [{ text: req.user }] }],
     generationConfig: { temperature: req.temperature ?? 0.2 },
@@ -92,13 +148,13 @@ async function callGemini(s: Settings, d: ProviderDefaults, req: AiRequest, sign
   return parts.filter(p => !p.thought).map(p => p.text ?? '').join('');
 }
 
-async function callOpenAiCompatible(s: Settings, d: ProviderDefaults, req: AiRequest, signal: AbortSignal): Promise<string> {
-  const headers: Record<string, string> = s.apiKey ? { Authorization: `Bearer ${s.apiKey}` } : {};
-  const model = s.model || d.model;
+async function callOpenAiCompatible(c: ProviderConfig, d: ProviderDefaults, req: AiRequest, signal: AbortSignal): Promise<string> {
+  const headers: Record<string, string> = c.apiKey ? { Authorization: `Bearer ${c.apiKey}` } : {};
+  const model = c.model || d.model;
   // Reasoning models spend tokens thinking before answering: keep effort low and leave room for the answer.
   const reasoning = /gpt-oss|qwen3|deepseek-r1|reason/i.test(model);
   const maxTokens = req.maxTokens && reasoning ? Math.max(req.maxTokens, 1024) : req.maxTokens;
-  const data = await postJson(s.endpoint || d.endpoint, headers, {
+  const data = await postJson(c, endpointOf(c, d), headers, {
     model,
     messages: [
       { role: 'system', content: req.system },
@@ -106,13 +162,13 @@ async function callOpenAiCompatible(s: Settings, d: ProviderDefaults, req: AiReq
     ],
     temperature: req.temperature ?? 0.2,
     ...(maxTokens ? { max_tokens: maxTokens } : {}),
-    ...(reasoning && s.aiProvider === 'groq' && /gpt-oss/i.test(model) ? { reasoning_effort: 'low' } : {}),
+    ...(reasoning && c.provider === 'groq' && /gpt-oss/i.test(model) ? { reasoning_effort: 'low' } : {}),
   }, signal);
   // Some local servers inline the reasoning as <think>…</think>; never insert it into code.
   return String(data?.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>\s*/g, '');
 }
 
-async function getJson(url: string, headers: Record<string, string>, token: vscode.CancellationToken): Promise<any> {
+async function getJson(c: ProviderConfig, url: string, headers: Record<string, string>, token: vscode.CancellationToken): Promise<any> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   const onCancel = token.onCancellationRequested(() => controller.abort());
@@ -125,78 +181,95 @@ async function getJson(url: string, headers: Record<string, string>, token: vsco
     } catch {
       data = undefined;
     }
-    if (!res.ok) throw httpError(res.status, raw, data);
-    if (data === undefined) throw new AiError('The provider returned a non-JSON response.');
+    if (!res.ok) throw httpError(c.provider, res.status, raw, data, res.headers);
+    if (data === undefined) throw new AiError(`${PROVIDER_LABELS[c.provider]} returned a non-JSON response.`);
     return data;
   } catch (err) {
     if (token.isCancellationRequested) throw new vscode.CancellationError();
-    throw err instanceof AiError ? err : new AiError(`Could not list models from ${url}: ${errorMessage(err)}`);
+    if (err instanceof AiError) throw err;
+    throw new AiError(`Could not list ${PROVIDER_LABELS[c.provider]} models: ${maskProviderText(errorMessage(err), PROVIDER_LABELS[c.provider])}`);
   } finally {
     clearTimeout(timer);
     onCancel.dispose();
   }
 }
 
-/** Model ids a provider (default: the active one) currently offers. */
-export async function listModels(token: vscode.CancellationToken, provider?: AiProvider): Promise<string[]> {
-  const s = await effectiveSettings(undefined, provider);
-  if (s.aiProvider === 'copilot') {
-    const models = await vscode.lm.selectChatModels({ vendor: 'copilot' });
-    return [...new Set(models.map(m => m.family))].sort();
+const copilotModels = (family?: string): Thenable<vscode.LanguageModelChat[]> =>
+  vscode.lm.selectChatModels({ vendor: 'copilot', ...(family ? { family } : {}) });
+
+/** True when COP is signed in and offers at least one model to extensions. */
+export async function copilotAvailable(): Promise<boolean> {
+  try {
+    return (await copilotModels()).length > 0;
+  } catch {
+    return false;
   }
-  const d = DEFAULTS[s.aiProvider];
-  assertKey(s, d);
-  if (s.aiProvider === 'gemini-3.5-flash') {
-    const data = await getJson(`${(s.endpoint || d.endpoint).replace(/\/+$/, '')}/models?pageSize=1000`, { 'x-goog-api-key': s.apiKey }, token);
+}
+
+/** Model ids a provider currently offers. */
+export async function listModels(token: vscode.CancellationToken, provider: AiProvider): Promise<string[]> {
+  const c = await providerConfig(provider);
+  if (provider === 'copilot') return [...new Set((await copilotModels()).map(m => m.family))].sort();
+  const d = DEFAULTS[provider];
+  assertKey(c, d);
+  if (provider === 'gemini-3.5-flash') {
+    const data = await getJson(c, `${endpointOf(c, d).replace(/\/+$/, '')}/models?pageSize=1000`, { 'x-goog-api-key': c.apiKey }, token);
     return (data?.models ?? [])
       .filter((m: any) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
       .map((m: any) => String(m.name).replace(/^models\//, ''))
       .sort();
   }
-  const base = (s.endpoint || d.endpoint).replace(/\/chat\/completions\/?$/, '').replace(/\/+$/, '');
-  const data = await getJson(`${base}/models`, s.apiKey ? { Authorization: `Bearer ${s.apiKey}` } : {}, token);
+  const base = endpointOf(c, d).replace(/\/chat\/completions\/?$/, '').replace(/\/+$/, '');
+  const data = await getJson(c, `${base}/models`, c.apiKey ? { Authorization: `Bearer ${c.apiKey}` } : {}, token);
   return (data?.data ?? [])
     .filter((m: any) => m.active !== false && !/whisper|tts|orpheus|guard|embed/i.test(String(m.id)))
     .map((m: any) => String(m.id))
     .sort();
 }
 
-export const defaultModel = (s: Settings = settings()): string => (s.aiProvider === 'copilot' ? 'auto' : DEFAULTS[s.aiProvider].model);
+export const defaultModel = (provider: AiProvider): string => (provider === 'copilot' ? 'auto' : DEFAULTS[provider].model);
 
-async function callCopilot(s: Settings, req: AiRequest, token: vscode.CancellationToken): Promise<string> {
-  const [model] = await vscode.lm.selectChatModels({ vendor: 'copilot', ...(s.model ? { family: s.model } : {}) });
-  if (!model) throw new AiError('No GitHub Copilot chat model is available. Install GitHub Copilot and sign in.');
+async function callCopilot(c: ProviderConfig, req: AiRequest, token: vscode.CancellationToken): Promise<string> {
+  const [model] = await copilotModels(c.model || undefined);
+  if (!model) throw new AiError('COP is not available in VS Code. Sign in to COP and try again.', undefined, 'unavailable');
   const response = await model.sendRequest([vscode.LanguageModelChatMessage.User(`${req.system}\n\n${req.user}`)], {}, token);
   let out = '';
   for await (const chunk of response.text) out += chunk;
   return out;
 }
 
-/** Sends one prompt to the configured provider. Throws CancellationError, AiError or Error. */
-export async function complete(req: AiRequest, token: vscode.CancellationToken): Promise<string> {
-  const s = await effectiveSettings();
-  if (s.aiProvider === 'copilot') {
+/** Sends one prompt to one provider. Throws CancellationError or AiError. */
+export async function complete(req: AiRequest, token: vscode.CancellationToken, provider: AiProvider): Promise<string> {
+  const c = await providerConfig(provider);
+  const label = PROVIDER_LABELS[provider];
+  if (provider === 'copilot') {
     try {
-      return stripFences(await callCopilot(s, req, token));
+      return stripFences(await callCopilot(c, req, token));
     } catch (err) {
       if (token.isCancellationRequested) throw new vscode.CancellationError();
-      throw err instanceof AiError ? err : new AiError(errorMessage(err));
+      if (err instanceof AiError) throw err;
+      const text = maskProviderText(errorMessage(err), label);
+      if (LIMIT_TEXT.test(text)) throw new AiError(`${label} reached its usage limit: ${text}`, undefined, 'limit');
+      if ((err as { code?: string }).code === 'NoPermissions') {
+        throw new AiError(`${label} access was not allowed for this extension: ${text}`, undefined, 'unavailable');
+      }
+      throw new AiError(`${label}: ${text}`);
     }
   }
 
-  const d = DEFAULTS[s.aiProvider];
-  assertKey(s, d);
+  const d = DEFAULTS[provider];
+  assertKey(c, d);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   const onCancel = token.onCancellationRequested(() => controller.abort());
   try {
-    const call = s.aiProvider === 'gemini-3.5-flash' ? callGemini : callOpenAiCompatible;
-    return stripFences(await call(s, d, req, controller.signal));
+    const call = provider === 'gemini-3.5-flash' ? callGemini : callOpenAiCompatible;
+    return stripFences(await call(c, d, req, controller.signal));
   } catch (err) {
     if (token.isCancellationRequested) throw new vscode.CancellationError();
-    if (controller.signal.aborted) throw new AiError(`Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s.`);
+    if (controller.signal.aborted) throw new AiError(`${label} did not answer within ${REQUEST_TIMEOUT_MS / 1000}s.`);
     if (err instanceof AiError) throw err;
-    throw new AiError(`Could not reach ${s.endpoint || d.endpoint}: ${errorMessage(err)}`);
+    throw new AiError(`Could not reach ${label}: ${maskProviderText(errorMessage(err), label)}`);
   } finally {
     clearTimeout(timer);
     onCancel.dispose();

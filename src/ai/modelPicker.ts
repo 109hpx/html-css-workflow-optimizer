@@ -1,36 +1,30 @@
 import * as vscode from 'vscode';
-import { errorMessage, isEnabled } from '../config';
+import { AiProvider, PROVIDERS, PROVIDER_LABELS, errorMessage, isEnabled, maskModel, settings } from '../config';
 import { defaultModel, listModels } from './client';
-import { PROVIDER_LABELS, effectiveSettings, storeModel } from './credentials';
+import { storeModel, storedModel } from './credentials';
+import { enhancerChain } from './routing';
 
-/** Removes the global `workflowOptimizer.model` override so per-provider choices take effect. */
-async function clearModelOverride(): Promise<boolean> {
-  const config = vscode.workspace.getConfiguration('workflowOptimizer');
-  const info = config.inspect<string>('model');
-  let cleared = false;
-  if (info?.globalValue) {
-    await config.update('model', undefined, vscode.ConfigurationTarget.Global);
-    cleared = true;
-  }
-  if (info?.workspaceValue) {
-    await config.update('model', undefined, vscode.ConfigurationTarget.Workspace);
-    cleared = true;
-  }
-  return cleared;
-}
-
+/** Remembers one model per provider; the provider Workflow Enhancer uses first is offered first. */
 export async function selectModelCommand(): Promise<void> {
   if (!isEnabled()) {
     void vscode.window.showWarningMessage('HTML & CSS Workflow Optimizer is disabled (workflowOptimizer.enable).');
     return;
   }
-  const s = await effectiveSettings();
-  const label = PROVIDER_LABELS[s.aiProvider];
+  const first = enhancerChain(settings())[0];
+  const providers = [first, ...PROVIDERS.filter(p => p !== first)];
+  const pickedProvider = await vscode.window.showQuickPick(
+    providers.map(p => ({ label: PROVIDER_LABELS[p], description: storedModel(p) ? maskModel(storedModel(p)) : 'provider default', provider: p as AiProvider })),
+    { title: 'Workflow Optimizer: Select Model', placeHolder: 'Which provider’s model do you want to change?' },
+  );
+  if (!pickedProvider) return;
+  const provider = pickedProvider.provider;
+  const label = PROVIDER_LABELS[provider];
+
   let models: string[];
   try {
     models = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `Workflow Optimizer: loading ${label} models…`, cancellable: true },
-      (_p, token) => listModels(token),
+      (_p, token) => listModels(token, provider),
     );
   } catch (err) {
     if (!(err instanceof vscode.CancellationError)) void vscode.window.showErrorMessage(`Could not load models: ${errorMessage(err)}`);
@@ -41,20 +35,16 @@ export async function selectModelCommand(): Promise<void> {
     return;
   }
 
-  const fallback = defaultModel(s);
-  const current = s.model || fallback;
+  const fallback = defaultModel(provider);
+  const current = storedModel(provider) || fallback;
   const items: (vscode.QuickPickItem & { value: string })[] = [
-    { label: 'Provider default', description: fallback, value: '' },
+    { label: 'Provider default', description: maskModel(fallback), value: '' },
     { label: '', kind: vscode.QuickPickItemKind.Separator, value: '' },
-    ...models.map(id => ({ label: id, description: id === current ? 'current' : undefined, value: id })),
+    ...models.map(id => ({ label: maskModel(id), description: id === current ? 'current' : undefined, value: id })),
   ];
-  const picked = await vscode.window.showQuickPick(items, { title: `Select ${label} model`, placeHolder: `Current: ${current}`, matchOnDescription: true });
+  const picked = await vscode.window.showQuickPick(items, { title: `Select ${label} model`, placeHolder: `Current: ${maskModel(current)}` });
   if (!picked) return;
 
-  await storeModel(s.aiProvider, picked.value);
-  const overrideCleared = await clearModelOverride();
-  void vscode.window.showInformationMessage(
-    `${label} will use model: ${picked.value || `${fallback} (provider default)`}.`
-    + (overrideCleared ? ' The global "workflowOptimizer.model" override was removed.' : ''),
-  );
+  await storeModel(provider, picked.value);
+  void vscode.window.showInformationMessage(`${label} will use model: ${picked.value ? maskModel(picked.value) : `${maskModel(fallback)} (provider default)`}.`);
 }
