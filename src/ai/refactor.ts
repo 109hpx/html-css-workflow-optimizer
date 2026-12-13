@@ -9,6 +9,7 @@ import { allowedFolder, ensureFolderAccess, folderAccessCommand, folderName, isI
 import { InlinePreview, normalizeEol } from './inlinePreview';
 import { buildContext } from './projectContext';
 import { completeForEnhancer } from './routing';
+import { EXAM_AI_OFF, isExamActive } from '../exam/examMode';
 
 const PHP_RULES = [
   'In PHP files keep every <?php … ?> block complete and valid, and keep HTML outside PHP blocks unless it is printed with echo.',
@@ -304,6 +305,10 @@ export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
   const doc = editor.document;
   if (!isEnabled(doc)) {
     void vscode.window.showWarningMessage('HTML & CSS Workflow Optimizer is disabled (workflowOptimizer.enable).');
+    return;
+  }
+  if (isExamActive()) {
+    void vscode.window.showWarningMessage(EXAM_AI_OFF);
     return;
   }
   if (!settings(doc).enableEnhancer) {

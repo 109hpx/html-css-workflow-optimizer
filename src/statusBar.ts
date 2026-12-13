@@ -4,6 +4,7 @@ import { attachmentName, attachments, manageAttachments, onDidChangeAttachments 
 import { storedKey } from './ai/credentials';
 import { allowedFolder, folderAccessCommand, folderName, onDidChangeFolderAccess } from './ai/folderAccess';
 import { FALLBACK_CHAIN, fallbackStatus, inlineProvider } from './ai/routing';
+import { EXAM_AI_OFF, isExamActive, onDidChangeExam } from './exam/examMode';
 
 const DIMMED = new vscode.ThemeColor('disabledForeground');
 
@@ -184,6 +185,10 @@ async function inlineItems(): Promise<MenuItem[]> {
 }
 
 function disabledWarning(): boolean {
+  if (isExamActive()) {
+    void vscode.window.showWarningMessage(EXAM_AI_OFF);
+    return true;
+  }
   if (isEnabled()) return false;
   void vscode.window.showWarningMessage('HTML & CSS Workflow Optimizer is disabled (workflowOptimizer.enable).');
   return true;
@@ -216,6 +221,7 @@ export class StatusBar implements vscode.Disposable {
       }),
       onDidChangeFolderAccess(() => this.refresh()),
       onDidChangeAttachments(() => this.refresh()),
+      onDidChangeExam(() => this.refresh()),
     ];
     this.refresh();
   }
@@ -232,6 +238,17 @@ export class StatusBar implements vscode.Disposable {
     this.enhancer.color = s.enableEnhancer ? undefined : DIMMED;
     this.inline.tooltip = `Inline helper: ${onOff(s.enableInlineHelper)} · ${PROVIDER_LABELS[inlineProvider(s)]}\nTrigger: ${s.inlineTriggerMode} · ${s.inlineDelayMs} ms`;
     this.inline.color = s.enableInlineHelper ? undefined : DIMMED;
+    // During exam practice both are locked, in warning colours so it shows on this side of the status bar too.
+    const exam = isExamActive();
+    const locked = exam ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+    this.enhancer.text = exam ? '$(lock) $(remote-explorer)' : '$(remote-explorer)';
+    this.inline.text = exam ? '$(lock) $(code)' : '$(code)';
+    this.enhancer.backgroundColor = locked;
+    this.inline.backgroundColor = locked;
+    if (exam) {
+      this.enhancer.tooltip = `Workflow Enhancer: off during exam practice`;
+      this.inline.tooltip = `Inline helper: off during exam practice`;
+    }
     this.enhancer.show();
     this.inline.show();
   }

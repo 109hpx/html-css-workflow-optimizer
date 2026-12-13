@@ -486,6 +486,54 @@ test('Page check: duplicate id, misspelled image and letter case are fixed; PHP 
   await waitProblems(php, 'alt,missing-file', 'back with the setting on');
 });
 
+// ---------- HTML generators (run on purpose only) ----------
+
+test('Generate Table: a 3x2 table with a header row at the cursor; Tab goes through the cells', async () => {
+  const ed = await open('gen-table.html', '<body>\n    \n</body>\n');
+  place(ed, 1, 4);
+  await vscode.commands.executeCommand('workflowOptimizer.generateTable', { rows: 3, columns: 2, header: true });
+  await expectText(ed, '<body>\n    <table>\n        <tr>\n            <th></th>\n            <th></th>\n        </tr>\n        <tr>\n            <td></td>\n            <td></td>\n        </tr>\n        <tr>\n            <td></td>\n            <td></td>\n        </tr>\n    </table>\n</body>\n', 'table');
+  await typeChars('Imię');
+  await nextField();
+  await typeChars('Wiek');
+  await nextField();
+  await typeChars('Ala');
+  assert.ok(ed.document.getText().includes('<th>Imię</th>\n            <th>Wiek</th>\n        </tr>\n        <tr>\n            <td>Ala</td>'));
+});
+
+test('Generate List: an <ol> goes on a new line below a line with text', async () => {
+  const ed = await open('gen-list.html', '<p>Lista</p>\n');
+  place(ed, 0, 3);
+  await vscode.commands.executeCommand('workflowOptimizer.generateList', { type: 'ol', items: 2 });
+  await expectText(ed, '<p>Lista</p>\n<ol>\n    <li></li>\n    <li></li>\n</ol>\n', 'list');
+});
+
+test('Generate Page Layout: blocks before </body>, CSS rules merged into the linked stylesheet', async () => {
+  fs.mkdirSync(path.join(ws, 'layout'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'layout', 'styl.css'), 'body{\n    margin: 0;\n}\n\n#lewy{\n\n}\n');
+  const ed = await open('layout/index.html', '<!DOCTYPE html>\n<html lang="pl">\n<head>\n    <link rel="stylesheet" href="styl.css">\n</head>\n<body>\n</body>\n</html>\n');
+  place(ed, 0, 0);
+  await vscode.commands.executeCommand('workflowOptimizer.generatePageLayout', { layout: 'two', widths: [25, 75] });
+  await waitFor(() => ed.document.getText().includes('<footer id="stopka">'), 'layout HTML');
+  assert.ok(ed.document.getText().includes('<body>\n    <header id="baner">\n        <h1></h1>\n    </header>\n    <main id="kontener">\n        <section id="lewy">\n            \n        </section>\n        <section id="prawy">\n            \n        </section>\n    </main>\n    <footer id="stopka">\n        \n    </footer>\n</body>'), JSON.stringify(ed.document.getText()));
+  await waitFor(() => read('layout/styl.css').includes('#kontener'), 'layout CSS');
+  const css = read('layout/styl.css');
+  assert.ok(css.includes('#lewy{\n    width: 25%;\n}'), css);
+  assert.ok(css.includes('#prawy {\n    width: 75%;\n}'), css);
+  assert.ok(css.includes('#kontener {\n    display: flex;\n}'), css);
+});
+
+test('Generate Page Layout: a page without a stylesheet gets styl.css and its <link>', async () => {
+  fs.mkdirSync(path.join(ws, 'layout2'), { recursive: true });
+  const ed = await open('layout2/index.html', '<html>\n<head>\n    <title>T</title>\n</head>\n<body>\n    \n</body>\n</html>\n');
+  place(ed, 5, 4);
+  await vscode.commands.executeCommand('workflowOptimizer.generatePageLayout', { layout: 'three', widths: [20, 60, 20] });
+  await waitFor(() => fs.existsSync(path.join(ws, 'layout2', 'styl.css')) && read('layout2/styl.css').includes('#srodkowy'), 'styl.css');
+  await waitFor(() => ed.document.getText().includes('    <link rel="stylesheet" href="styl.css">\n</head>'), 'link');
+  assert.ok(ed.document.getText().includes('<section id="srodkowy">'));
+  assert.ok(read('layout2/styl.css').includes('#srodkowy {\n    width: 60%;\n}'));
+});
+
 async function withMenu(command, steps) {
   const done = vscode.commands.executeCommand(command);
   await sleep(700);
@@ -790,6 +838,27 @@ test('Inline helper AUTO: typing at the end of a line requests a suggestion afte
   await afterRequest(1);
   assert.ok(requests[0].messages[1].content.includes('<li'));
   await set('inlineDelayMs', undefined);
+});
+
+// ---------- Exam practice ----------
+
+
+test('Exam practice: it cannot start without its confirmation dialog, so AI stays on', async () => {
+  // Folder access answered up front (as the Explorer menu does), so the Enhancer asks nothing here when run alone.
+  await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
+  const ed = await open('exam.css', '.a{float:left}\n.b{}\n');
+  // Extension tests may not show modal dialogs: the confirmation is refused, so the start must fail.
+  const started = Promise.resolve(vscode.commands.executeCommand('workflowOptimizer.startExamPractice')).then(() => 'started', err => String(err));
+  await sleep(1000);
+  await acceptItem(); // 150 minutes
+  assert.match(await started, /refused to show dialog/);
+  requests.length = 0;
+  replies.push('.a{display:flex}');
+  await enhance(ed, async () => {
+    await afterRequest(1);
+    await vscode.commands.executeCommand('notifications.clearAll');
+  });
+  assert.strictEqual(requests.length, 1, 'AI still on');
 });
 
 // ---------- Runner ----------

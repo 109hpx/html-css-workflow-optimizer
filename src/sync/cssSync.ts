@@ -11,7 +11,7 @@ const FALLBACK_CSS = ['styl.css', 'style.css'];
 const MAX_SIBLING_FILES = 500;
 const decoder = new TextDecoder();
 
-const exists = (uri: vscode.Uri): Thenable<boolean> => vscode.workspace.fs.stat(uri).then(() => true, () => false);
+export const exists = (uri: vscode.Uri): Thenable<boolean> => vscode.workspace.fs.stat(uri).then(() => true, () => false);
 const parentOf = (uri: vscode.Uri): vscode.Uri => vscode.Uri.joinPath(uri, '..');
 const openDocument = (uri: vscode.Uri): vscode.TextDocument | undefined =>
   vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
@@ -24,7 +24,7 @@ function safeDecodeUri(s: string): string {
   }
 }
 
-interface CssTarget {
+export interface CssTarget {
   uri: vscode.Uri;
   /** False when the page links no local stylesheet and the file was guessed. */
   linked: boolean;
@@ -47,7 +47,7 @@ async function nearbyCss(dir: vscode.Uri): Promise<vscode.Uri[]> {
 }
 
 /** First local <link rel="stylesheet">; else styl.css / style.css, then another CSS file next to the page; else a new styl.css. */
-async function resolveCss(doc: vscode.TextDocument, masked: string): Promise<CssTarget> {
+export async function resolveCss(doc: vscode.TextDocument, masked: string): Promise<CssTarget> {
   const dir = parentOf(doc.uri);
   for (const [tag] of masked.matchAll(/<link\b[^>]*>/gi)) {
     if (!/\bstylesheet\b/i.test(attrOf(tag, 'rel') ?? '')) continue;
@@ -66,7 +66,7 @@ async function resolveCss(doc: vscode.TextDocument, masked: string): Promise<Css
 }
 
 /** Where a <link> goes in a page: before </head>, else after <head> or <html>; undefined for fragments (included PHP parts). */
-function linkInsertion(doc: vscode.TextDocument, masked: string, tag: string): { at: vscode.Position; text: string } | undefined {
+export function linkInsertion(doc: vscode.TextDocument, masked: string, tag: string): { at: vscode.Position; text: string } | undefined {
   const unit = indentUnit(doc);
   const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
   const headClose = /<\/head\s*>/i.exec(masked);
@@ -89,7 +89,7 @@ function linkInsertion(doc: vscode.TextDocument, masked: string, tag: string): {
 const separatorFor = (css: string): string => (css === '' || css.endsWith('\n\n') ? '' : css.endsWith('\n') ? '\n' : '\n\n');
 
 /** Appends through a TextDocument so unsaved CSS edits, encoding and EOL style are preserved. */
-async function appendToCss(uri: vscode.Uri, addition: string): Promise<void> {
+export async function appendToCss(uri: vscode.Uri, addition: string): Promise<void> {
   if (!(await exists(uri))) {
     await vscode.workspace.fs.createDirectory(parentOf(uri));
     await vscode.workspace.fs.writeFile(uri, new Uint8Array());

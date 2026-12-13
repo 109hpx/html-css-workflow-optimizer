@@ -9,6 +9,8 @@ import { disposeFolderAccess, folderAccessCommand, revokeFolder } from './ai/fol
 import { clearApiKeyCommand, setApiKeyCommand, verifyKey } from './ai/keyCommands';
 import { errorMessage, isEnabled, isMarkupLanguage, isPageFile } from './config';
 import { PageCheck } from './check/pageCheck';
+import { ExamMode } from './exam/examMode';
+import { generateHtmlCommand, generateListCommand, generatePageLayoutCommand, generateTableCommand } from './html/generators';
 import { StatementTemplates } from './js/statementTemplates';
 import { PhpSetup } from './phpSetup';
 import { migrateSettings } from './migrate';
@@ -26,6 +28,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     initCredentials(context),
     log,
+    new ExamMode(context.globalState),
     cssSync,
     new TagEditor(),
     new TemplateOnEnter(),
@@ -66,6 +69,10 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('workflowOptimizer.setApiKey', setApiKeyCommand),
     vscode.commands.registerCommand('workflowOptimizer.clearApiKey', clearApiKeyCommand),
     vscode.commands.registerCommand('workflowOptimizer.generateDomHandlers', generateDomHandlersCommand),
+    vscode.commands.registerCommand('workflowOptimizer.generateHtml', () => generateHtmlCommand()),
+    vscode.commands.registerCommand('workflowOptimizer.generateTable', generateTableCommand),
+    vscode.commands.registerCommand('workflowOptimizer.generateList', generateListCommand),
+    vscode.commands.registerCommand('workflowOptimizer.generatePageLayout', generatePageLayoutCommand),
     vscode.commands.registerCommand('workflowOptimizer.syncCss', async () => {
       const doc = vscode.window.activeTextEditor?.document;
       if (!doc || !isPageFile(doc)) {

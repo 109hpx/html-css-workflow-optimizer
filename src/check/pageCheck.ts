@@ -13,12 +13,16 @@ const plainSnippet = (text: string): string =>
   text.replace(/\$\{\d+:([^}]*)\}|\$\d+/g, (_m, def?: string) => def ?? '').replace(/\\([$}\\])/g, '$1');
 
 function pageContext(doc: vscode.TextDocument): PageContext {
-  const dir = doc.uri.scheme === 'file' ? path.dirname(doc.uri.fsPath) : undefined;
+  return contextFor(doc.uri, doc.languageId, doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n', indentUnit(doc));
+}
+
+function contextFor(uri: vscode.Uri, languageId: string, eol: string, indent: string): PageContext {
+  const dir = uri.scheme === 'file' ? path.dirname(uri.fsPath) : undefined;
   const listings = new Map<string, string[]>();
   return {
-    languageId: doc.languageId,
-    eol: doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n',
-    indentUnit: indentUnit(doc),
+    languageId,
+    eol,
+    indentUnit: indent,
     resolve: ref => (dir ? resolveRef(ref, dir) : undefined),
     exists: abs => fs.existsSync(abs),
     siblings: absDir => {
@@ -34,6 +38,34 @@ function pageContext(doc: vscode.TextDocument): PageContext {
       return names;
     },
   };
+}
+
+export interface PageReport {
+  uri: vscode.Uri;
+  errors: number;
+  warnings: number;
+}
+
+/** Checks every HTML and PHP page of the workspace (open ones as edited), whatever the page check setting says. */
+export async function checkWorkspacePages(): Promise<PageReport[]> {
+  const uris = vscode.workspace.workspaceFolders?.length
+    ? await vscode.workspace.findFiles('**/*.{html,htm,php}', '**/{node_modules,vendor,.git}/**', 500)
+    : vscode.workspace.textDocuments.filter(d => isMarkupLanguage(d.languageId) && d.uri.scheme === 'file').map(d => d.uri);
+  const reports: PageReport[] = [];
+  for (const uri of uris) {
+    const open = vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
+    let text: string;
+    try {
+      text = open ? open.getText() : new TextDecoder().decode(await vscode.workspace.fs.readFile(uri));
+    } catch {
+      continue;
+    }
+    const languageId = open?.languageId ?? (/\.php$/i.test(uri.path) ? 'php' : 'html');
+    const problems = checkPage(text, contextFor(uri, languageId, text.includes('\r\n') ? '\r\n' : '\n', '    '));
+    const errors = problems.filter(p => p.severity === 'error').length;
+    reports.push({ uri, errors, warnings: problems.length - errors });
+  }
+  return reports.sort((a, b) => a.uri.path.localeCompare(b.uri.path));
 }
 
 /**

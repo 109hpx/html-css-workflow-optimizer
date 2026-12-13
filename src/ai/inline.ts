@@ -3,6 +3,7 @@ import { PROVIDER_LABELS, errorMessage, settings } from '../config';
 import { complete, providerReady } from './client';
 import { providerConfig } from './credentials';
 import { inlineProvider } from './routing';
+import { isExamActive } from '../exam/examMode';
 
 const PREFIX_CHARS = 3000;
 const SUFFIX_CHARS = 800;
@@ -36,7 +37,7 @@ export class InlineHelper implements vscode.InlineCompletionItemProvider {
     token: vscode.CancellationToken,
   ): Promise<vscode.InlineCompletionItem[] | undefined> {
     const s = settings(doc);
-    if (!s.enable || !s.enableInlineHelper) return undefined;
+    if (!s.enable || !s.enableInlineHelper || isExamActive()) return undefined;
     const manual = ctx.triggerKind === vscode.InlineCompletionTriggerKind.Invoke;
     if (!manual && s.inlineTriggerMode === 'MANUAL') return undefined;
     // Independent of Enable Enhancer; the mode only decides which provider answers.

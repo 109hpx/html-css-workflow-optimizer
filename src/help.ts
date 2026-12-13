@@ -41,6 +41,9 @@ const DETAILS: Readonly<Record<string, string>> = {
   'workflowOptimizer.enhanceSelection': 'Select code first, type @instruction, then choose Preview, and Apply or Redo.',
   'workflowOptimizer.triggerInlineHelper': 'Show an inline suggestion at the cursor; Tab accepts it.',
   'workflowOptimizer.showShortcuts': 'Show this list.',
+  'workflowOptimizer.startExamPractice': 'Pick a time limit and confirm: AI is off and a red countdown shows until you finish or the time runs out.',
+  'workflowOptimizer.generateHtml': 'Table, list or page layout at the cursor (also in the editor\'s right-click menu).',
+  'workflowOptimizer.generatePageLayout': 'Banner, panels and footer, with display: flex and widths in the page\'s stylesheet.',
 };
 
 const TYPING: readonly HelpItem[] = [

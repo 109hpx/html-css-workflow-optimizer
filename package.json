@@ -1,8 +1,8 @@
 {
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
-  "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript if/for/while templates, a page check with quick fixes, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.10.1",
+  "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript if/for/while templates, a page check with quick fixes, HTML generators (tables, lists, page layouts), an exam practice mode, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
+  "version": "0.11.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -24,7 +24,8 @@
     "onLanguage:html",
     "onLanguage:php",
     "onLanguage:css",
-    "onLanguage:javascript"
+    "onLanguage:javascript",
+    "onStartupFinished"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -102,6 +103,31 @@
       {
         "command": "workflowOptimizer.triggerInlineHelper",
         "title": "Trigger Inline Helper",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.startExamPractice",
+        "title": "Start Exam Practice…",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.generateHtml",
+        "title": "Generate HTML…",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.generateTable",
+        "title": "Generate Table…",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.generateList",
+        "title": "Generate List…",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.generatePageLayout",
+        "title": "Generate Page Layout…",
         "category": "Workflow Optimizer"
       }
     ],
@@ -276,6 +302,29 @@
         {
           "command": "workflowOptimizer.allowFolderAccess",
           "when": "false"
+        },
+        {
+          "command": "workflowOptimizer.generateHtml",
+          "when": "editorLangId =~ /^(html|php)$/"
+        },
+        {
+          "command": "workflowOptimizer.generateTable",
+          "when": "editorLangId =~ /^(html|php)$/"
+        },
+        {
+          "command": "workflowOptimizer.generateList",
+          "when": "editorLangId =~ /^(html|php)$/"
+        },
+        {
+          "command": "workflowOptimizer.generatePageLayout",
+          "when": "editorLangId =~ /^(html|php)$/"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "workflowOptimizer.generateHtml",
+          "when": "editorLangId =~ /^(html|php)$/ && config.workflowOptimizer.enable && !editorReadonly",
+          "group": "7_workflowOptimizer@1"
         }
       ]
     }

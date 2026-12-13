@@ -27,6 +27,18 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   | A file name whose letter case differs from the file (works on Windows, not on most servers) | Change to the real name |
 
   Pages without `<html>` / `<head>` (parts for `include`) skip the structure checks; PHP values such as `src="<?= $file ?>"` and tags printed by PHP are not checked. Turn it off with `workflowOptimizer.enablePageCheck`.
+- **HTML generators** – only on purpose, never while typing: right-click in an HTML or PHP page → **Generate HTML…** (or the Command Palette):
+  - **Table** – rows x columns, with or without a `<th>` header row; Tab moves from cell to cell.
+  - **List** – `<ul>` or `<ol>` with a number of items.
+  - **Page layout** – banner, two or three panels (or a right panel split in two) and a footer, as in exam tasks: the blocks go at the cursor inside `<body>` (else before `</body>`), and `display: flex` with the widths you give goes into the page's stylesheet (filling empty rules from CSS sync; a page without a stylesheet gets `styl.css` and its `<link>`).
+
+  A keybinding can skip the questions, for example `"command": "workflowOptimizer.generateTable", "args": { "rows": 4, "columns": 3, "header": true }` (`generateList`: `{ "type": "ol", "items": 5 }`; `generatePageLayout`: `{ "layout": "two" | "three" | "stacked", "widths": [30, 70] }`).
+- **Exam practice** – **Workflow Optimizer: Start Exam Practice…** from the Command Palette only (no menu, no shortcut): pick the time limit (150 minutes is the INF.03 practical part) and confirm it in a dialog. While it runs:
+  - a red **EXAM PRACTICE 2:29:59 LEFT · AI OFF** countdown sits at the far left of the status bar, and the Workflow Enhancer and inline helper icons are locked in warning colours;
+  - Workflow Enhancer and inline suggestions are off, also after VS Code is restarted; templates, auto-closing and the page check keep working;
+  - reminders come at 30, 10, 5 and 1 minute left.
+
+  Click the countdown to check your pages so far, or to finish (confirmed in a dialog). Finishing, or the time running out, shows how many errors and warnings the page check still finds in every HTML and PHP page. VS Code's own chat is not turned off by this extension.
 - **Smart tagging** – auto-closes tags, renames the closing tag with the opening one, and wraps existing text for `<b>`, `<strong>`, `<s>`, `<i>`, `<u>`.
 - **Templates** – `@` + Enter in HTML inserts a page skeleton; `#` + Enter in CSS (or inside an HTML `<style>` block) inserts a base stylesheet. Works whether or not the suggestion list is already open.
 - **HTML → CSS sync** – appends missing `#id{}` and `.class{}` rules (Polish and other non-ASCII names included) to the linked stylesheet and reports ids and classes no longer used in HTML. A page that links no stylesheet uses `styl.css` / `style.css` or another CSS file next to it (or in `css/`), else a new `styl.css`, and on save offers **Add Link** to put the `<link rel="stylesheet">` in its `<head>`.
