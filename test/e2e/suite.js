@@ -45,15 +45,27 @@ const place = (ed, line, ch) => { ed.selection = new vscode.Selection(line, ch, 
 const read = name => fs.readFileSync(path.join(ws, name), 'utf8');
 const acceptPrimary = () => vscode.commands.executeCommand('notification.acceptPrimaryAction');
 
-// Fake OpenAI-compatible provider.
+// Fake OpenAI-compatible provider. A reply is the answer text, { status, body } for a JSON answer, or
+// { stream: [pieces], delayMs } for an answer streamed as server-sent events.
 const replies = [];
 const requests = [];
+let streamsDone = 0;
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', c => { body += c; });
-  req.on('end', () => {
+  req.on('end', async () => {
     requests.push(body ? JSON.parse(body) : {});
     const r = replies.shift() ?? '';
+    if (r.stream) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      for (const piece of r.stream) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: piece } }] })}\n\n`);
+        await sleep(r.delayMs);
+      }
+      res.end('data: [DONE]\n\n');
+      streamsDone++;
+      return;
+    }
     res.writeHead(typeof r === 'object' ? r.status : 200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(typeof r === 'object' ? r.body : { choices: [{ message: { content: r } }] }));
   });
@@ -584,6 +596,23 @@ test('Workflow Enhancer: a failed request offers Retry, which succeeds', async (
   });
   assert.strictEqual(ed.document.getText(), '.a{display:grid}\n.b{}\n');
   assert.deepStrictEqual(requests[0], requests[1]);
+});
+
+test('Workflow Enhancer: an answer streamed in pieces over several seconds is shown and applied', async () => {
+  requests.length = 0;
+  const before = streamsDone;
+  replies.push({ stream: ['.a{', 'display:', 'flex;', 'gap:8px', '}'], delayMs: 600 });
+  const ed = await open('stream.css', '.a{float:left}\n.b{}\n');
+  await enhance(ed, async () => {
+    await waitFor(() => streamsDone > before, 'the whole stream', 10000);
+    await sleep(800);
+    await acceptPrimary(); // Preview
+    await waitFor(() => ed.document.getText() === '.a{display:flex;gap:8px}\n.b{}\n', 'preview in the editor');
+    await sleep(400);
+    await acceptPrimary(); // Apply
+  });
+  assert.strictEqual(ed.document.getText(), '.a{display:flex;gap:8px}\n.b{}\n');
+  assert.strictEqual(requests[0].stream, true);
 });
 
 test('Workflow Enhancer: disabled in the menu means no request, and "Enable" turns it back on', async () => {

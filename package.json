@@ -2,7 +2,7 @@
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
   "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript if/for/while templates, a page check with quick fixes, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",

@@ -96,14 +96,18 @@ async function requestAnswer(req: EnhanceRequest, rejected?: string): Promise<{ 
       const answer = await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: rejected === undefined ? 'Workflow Enhancer is working…' : 'Workflow Enhancer is trying again…',
+          title: rejected === undefined ? 'Workflow Enhancer' : 'Workflow Enhancer (new attempt)',
           cancellable: true,
         },
-        (_progress, token) => completeForEnhancer({
-          system: req.folder ? FOLDER_PROMPT : SINGLE_FILE_PROMPT,
-          user: userMessage(req, context.text, rejected),
-          temperature: rejected === undefined ? 0.2 : 0.7,
-        }, token, s),
+        (progress, token) => {
+          const watch = progressReporter(progress);
+          return completeForEnhancer({
+            system: req.folder ? FOLDER_PROMPT : SINGLE_FILE_PROMPT,
+            user: userMessage(req, context.text, rejected),
+            temperature: rejected === undefined ? 0.2 : 0.7,
+            onText: watch.received,
+          }, token, s).finally(watch.stop);
+        },
       );
       if (answer.limited.length) {
         const names = answer.limited.map(p => PROVIDER_LABELS[p]).join(', ');
@@ -268,6 +272,30 @@ function warnPhpInHtml(req: EnhanceRequest, answer: EnhancerAnswer): void {
   void vscode.window.showWarningMessage(
     `PHP in ${[...new Set(pages)].join(', ')} will not run: save the page as .php and open it through a PHP server (for example XAMPP's Apache).`,
   );
+}
+
+/**
+ * Keeps the progress notification alive while a model works: seconds waited until the answer starts (thinking
+ * models can be quiet for a minute or more), then the characters received.
+ */
+function progressReporter(progress: vscode.Progress<{ message?: string }>): { received: (chars: number) => void; stop: () => void } {
+  const started = Date.now();
+  let chars = 0;
+  const show = (): void => {
+    const seconds = Math.round((Date.now() - started) / 1000);
+    const message = chars
+      ? `receiving the answer… ${chars.toLocaleString('en-US')} characters`
+      : `waiting for the answer… ${seconds} s${seconds >= 20 ? ' (models that think first can take a few minutes)' : ''}`;
+    progress.report({ message });
+  };
+  show();
+  const timer = setInterval(show, 1000);
+  return {
+    received: n => {
+      chars = n;
+    },
+    stop: () => clearInterval(timer),
+  };
 }
 
 export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {

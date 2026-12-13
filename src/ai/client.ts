@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { AiProvider, PROVIDER_LABELS, errorMessage, maskProviderText } from '../config';
 import { KeyedProvider, ProviderConfig, providerConfig, providerForKey } from './credentials';
+import { SseParser, Watchdog } from './sse';
 
 /**
  * `fix` names the command that resolves the problem. `reason` marks failures Fallback mode skips past:
@@ -22,6 +23,8 @@ export interface AiRequest {
   user: string;
   maxTokens?: number;
   temperature?: number;
+  /** Called as the answer streams in, with the number of characters received so far. */
+  onText?: (chars: number) => void;
 }
 
 interface ProviderDefaults {
@@ -30,7 +33,10 @@ interface ProviderDefaults {
   needsKey: boolean;
 }
 
-const REQUEST_TIMEOUT_MS = 60_000;
+// Answers are streamed, so only silence ends a request: a model may think for minutes before its first
+// piece, and a long page keeps arriving well past a minute.
+const FIRST_DATA_TIMEOUT_MS = 180_000;
+const IDLE_TIMEOUT_MS = 60_000;
 
 const DEFAULTS: Record<KeyedProvider, ProviderDefaults> = {
   'gemini-3.5-flash': { endpoint: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-flash-latest', needsKey: true },
@@ -125,39 +131,102 @@ export function stripFences(text: string): string {
   return m ? m[1] : text;
 }
 
-async function postJson(c: ProviderConfig, url: string, headers: Record<string, string>, body: unknown, signal: AbortSignal): Promise<any> {
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal });
-  const raw = await res.text();
-  let data: any;
+const parseJson = (raw: string): any => {
   try {
-    data = raw ? JSON.parse(raw) : {};
+    return raw ? JSON.parse(raw) : {};
   } catch {
-    data = undefined;
+    return undefined;
   }
-  if (!res.ok) throw httpError(c.provider, res.status, raw, data, res.headers);
+};
+
+/**
+ * Posts a request and passes each piece of the answer to `onData`: the events of a server-sent event stream,
+ * or the whole JSON answer of a server that does not stream. Every piece that arrives feeds the watchdog.
+ */
+async function postStream(
+  c: ProviderConfig,
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  signal: AbortSignal,
+  watchdog: Watchdog,
+  onData: (data: any) => void,
+): Promise<void> {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal });
+  watchdog.kick();
+  if (!res.ok) {
+    const raw = await res.text();
+    throw httpError(c.provider, res.status, raw, parseJson(raw), res.headers);
+  }
   recordUsage(c.provider, res.headers);
-  if (data === undefined) throw new AiError(`${PROVIDER_LABELS[c.provider]} returned a non-JSON response.`);
-  return data;
+  const deliver = (raw: string, data: any): void => {
+    if (data?.error) throw httpError(c.provider, Number(data.error.code) || res.status, raw, data, res.headers);
+    onData(data);
+  };
+  if (!res.body || !/text\/event-stream/i.test(res.headers.get('content-type') ?? '')) {
+    const raw = await res.text();
+    const data = parseJson(raw);
+    if (data === undefined) throw new AiError(`${PROVIDER_LABELS[c.provider]} returned a non-JSON response.`);
+    deliver(raw, data);
+    return;
+  }
+  const parser = new SseParser();
+  const decoder = new TextDecoder();
+  const reader = res.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (!done) watchdog.kick();
+      const events = done ? [...parser.push(decoder.decode()), ...parser.end()] : parser.push(decoder.decode(value, { stream: true }));
+      for (const raw of events) {
+        if (raw.trim() === '[DONE]') return;
+        const data = parseJson(raw);
+        if (data !== undefined) deliver(raw, data);
+      }
+      if (done) return;
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
-async function callGemini(c: ProviderConfig, d: ProviderDefaults, req: AiRequest, signal: AbortSignal): Promise<string> {
-  const url = `${endpointOf(c, d).replace(/\/+$/, '')}/models/${encodeURIComponent(c.model || d.model)}:generateContent`;
-  const data = await postJson(c, url, { 'x-goog-api-key': c.apiKey }, {
+async function callGemini(c: ProviderConfig, d: ProviderDefaults, req: AiRequest, signal: AbortSignal, watchdog: Watchdog): Promise<string> {
+  const url = `${endpointOf(c, d).replace(/\/+$/, '')}/models/${encodeURIComponent(c.model || d.model)}:streamGenerateContent?alt=sse`;
+  let text = '';
+  let finish: string | undefined;
+  let blocked: string | undefined;
+  await postStream(c, url, { 'x-goog-api-key': c.apiKey }, {
     systemInstruction: { parts: [{ text: req.system }] },
     contents: [{ role: 'user', parts: [{ text: req.user }] }],
     generationConfig: { temperature: req.temperature ?? 0.2 },
-  }, signal);
-  const parts: { text?: string; thought?: boolean }[] = data?.candidates?.[0]?.content?.parts ?? [];
-  return parts.filter(p => !p.thought).map(p => p.text ?? '').join('');
+  }, signal, watchdog, data => {
+    blocked ??= data?.promptFeedback?.blockReason;
+    const candidate = data?.candidates?.[0];
+    finish = candidate?.finishReason ?? finish;
+    const parts: { text?: string; thought?: boolean }[] = candidate?.content?.parts ?? [];
+    const piece = parts.filter(p => !p.thought).map(p => p.text ?? '').join('');
+    if (piece) {
+      text += piece;
+      req.onText?.(text.length);
+    }
+  });
+  if (!text.trim() && (blocked || (finish && finish !== 'STOP'))) {
+    const label = PROVIDER_LABELS[c.provider];
+    const why = blocked ? `the request was blocked (${blocked})` : `it stopped with "${finish}"`;
+    const hint = finish === 'MAX_TOKENS' ? ' Select less code or lower Context Limit in the settings.' : '';
+    throw new AiError(`${label} returned no answer: ${why}.${hint}`);
+  }
+  return text;
 }
 
-async function callOpenAiCompatible(c: ProviderConfig, d: ProviderDefaults, req: AiRequest, signal: AbortSignal): Promise<string> {
+async function callOpenAiCompatible(c: ProviderConfig, d: ProviderDefaults, req: AiRequest, signal: AbortSignal, watchdog: Watchdog): Promise<string> {
   const headers: Record<string, string> = c.apiKey ? { Authorization: `Bearer ${c.apiKey}` } : {};
   const model = c.model || d.model;
   // Reasoning models spend tokens thinking before answering: keep effort low and leave room for the answer.
   const reasoning = /gpt-oss|qwen3|deepseek-r1|reason/i.test(model);
   const maxTokens = req.maxTokens && reasoning ? Math.max(req.maxTokens, 1024) : req.maxTokens;
-  const data = await postJson(c, endpointOf(c, d), headers, {
+  let text = '';
+  await postStream(c, endpointOf(c, d), headers, {
     model,
     messages: [
       { role: 'system', content: req.system },
@@ -166,9 +235,18 @@ async function callOpenAiCompatible(c: ProviderConfig, d: ProviderDefaults, req:
     temperature: req.temperature ?? 0.2,
     ...(maxTokens ? { max_tokens: maxTokens } : {}),
     ...(reasoning && c.provider === 'groq' && /gpt-oss/i.test(model) ? { reasoning_effort: 'low' } : {}),
-  }, signal);
+    stream: true,
+  }, signal, watchdog, data => {
+    // Streamed pieces carry delta.content; a server that ignores "stream" answers with message.content.
+    const choice = data?.choices?.[0];
+    const piece = choice?.delta?.content ?? choice?.message?.content;
+    if (typeof piece === 'string' && piece) {
+      text += piece;
+      req.onText?.(text.length);
+    }
+  });
   // Some local servers inline the reasoning as <think>…</think>; never insert it into code.
-  return String(data?.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>\s*/g, '');
+  return text.replace(/<think>[\s\S]*?<\/think>\s*/g, '');
 }
 
 async function getJson(c: ProviderConfig, url: string, headers: Record<string, string>, token: vscode.CancellationToken): Promise<any> {
@@ -237,7 +315,10 @@ async function callCopilot(c: ProviderConfig, req: AiRequest, token: vscode.Canc
   if (!model) throw new AiError('COP is not available in VS Code. Sign in to COP and try again.', undefined, 'unavailable');
   const response = await model.sendRequest([vscode.LanguageModelChatMessage.User(`${req.system}\n\n${req.user}`)], {}, token);
   let out = '';
-  for await (const chunk of response.text) out += chunk;
+  for await (const chunk of response.text) {
+    out += chunk;
+    req.onText?.(out.length);
+  }
   return out;
 }
 
@@ -266,18 +347,21 @@ export async function complete(req: AiRequest, token: vscode.CancellationToken, 
   const d = DEFAULTS[provider];
   assertKey(c, d);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const watchdog = new Watchdog(() => controller.abort(), FIRST_DATA_TIMEOUT_MS, IDLE_TIMEOUT_MS);
   const onCancel = token.onCancellationRequested(() => controller.abort());
   try {
     const call = provider === 'gemini-3.5-flash' ? callGemini : callOpenAiCompatible;
-    return stripFences(await call(c, d, req, controller.signal));
+    return stripFences(await call(c, d, req, controller.signal, watchdog));
   } catch (err) {
     if (token.isCancellationRequested) throw new vscode.CancellationError();
-    if (controller.signal.aborted) throw new AiError(`${label} did not answer within ${REQUEST_TIMEOUT_MS / 1000}s.`);
+    if (watchdog.expired === 'first') {
+      throw new AiError(`${label} did not start answering within ${FIRST_DATA_TIMEOUT_MS / 60_000} minutes. Try again, or pick a faster model with "Workflow Optimizer: Select Model".`, 'selectModel');
+    }
+    if (watchdog.expired === 'idle') throw new AiError(`${label} stopped answering: nothing arrived for ${IDLE_TIMEOUT_MS / 1000}s.`);
     if (err instanceof AiError) throw err;
     throw new AiError(`Could not reach ${label}: ${maskProviderText(errorMessage(err), label)}`);
   } finally {
-    clearTimeout(timer);
+    watchdog.stop();
     onCancel.dispose();
   }
 }

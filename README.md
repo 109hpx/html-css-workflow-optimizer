@@ -95,6 +95,8 @@ Providers: **GEM-3.5-f**, **GQ** (API key needed), **COP** (uses your sign-in in
 
 In **Fallback** mode a provider that reports that its usage limit is reached (or has no key, or is not signed in) is skipped and the same request goes straight to the next one. A provider that hit its limit is tried last until the limit lifts. **Fallback Threshold** also moves a provider to the end once its reported usage passes that share of its limit; only GQ reports usage.
 
+Answers are streamed: the progress notification shows how long Workflow Enhancer has waited and, once the answer starts, how many characters arrived. Models that think before answering (such as GEM-3.5-f's flash models) can be silent for a minute or more, so a request is given up only when nothing arrives for 3 minutes before the answer starts, or for 60 s in the middle of it. Cancel stops it at any time.
+
 ## API keys
 
 Paste a key into its field in Settings (**GEM-3-5-f API Key**, **GQ API Key**, **LOCAL API Key**), or run **Workflow Optimizer: Set API Key**. Either way the key:
