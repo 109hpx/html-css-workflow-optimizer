@@ -1,8 +1,8 @@
 {
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
-  "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript if/for/while templates, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.9.0",
+  "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript if/for/while templates, a page check with quick fixes, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
+  "version": "0.10.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -250,6 +250,12 @@
           "default": true,
           "order": 13,
           "description": "Typing if(, for( or while( alone on a line, or do while, inserts a statement template in JavaScript and TypeScript files and in <script> blocks of HTML and PHP pages. Ctrl+Z restores what you typed."
+        },
+        "workflowOptimizer.enablePageCheck": {
+          "type": "boolean",
+          "default": true,
+          "order": 14,
+          "description": "Reports common mistakes in HTML and PHP pages in the Problems panel: a missing <!DOCTYPE html>, lang, <meta charset> or <title>, images without alt text, duplicate ids, unclosed or stray tags, and stylesheets, scripts or images that do not exist. Each problem has a quick fix (Ctrl+.)."
         }
       }
     },

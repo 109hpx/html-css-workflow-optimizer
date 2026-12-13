@@ -15,6 +15,18 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   | `do while` | `do { # i++; } while (i < 10);` |
 
   Bodies use the editor's indentation. Nothing happens in comments or strings, after other code on the line, or for a `while(` that closes a `do { … }` block. Turn it off with `workflowOptimizer.enableJsTemplates`.
+- **Page check** – HTML and PHP pages are checked as you type; problems appear underlined and in the Problems panel, and `Ctrl+.` (or the light bulb) offers a quick fix for each:
+
+  | Problem | Quick fix |
+  |---|---|
+  | No `<!DOCTYPE html>`, no `lang` on `<html>`, no `<meta charset>` or `<title>` in `<head>` | Add it (`lang="pl"` or `"en"`; the title is left for you to type) |
+  | `<img>` without `alt` | Add `alt=""` with the cursor inside |
+  | The same `id` used twice | Select the second one for renaming |
+  | An unclosed tag, or an end tag without an opening one | Add the end tag before the parent's end tag (or at the end), or remove the stray one |
+  | A stylesheet, script or image that does not exist | Change to a file with a similar name, or create the missing CSS / JS file |
+  | A file name whose letter case differs from the file (works on Windows, not on most servers) | Change to the real name |
+
+  Pages without `<html>` / `<head>` (parts for `include`) skip the structure checks; PHP values such as `src="<?= $file ?>"` and tags printed by PHP are not checked. Turn it off with `workflowOptimizer.enablePageCheck`.
 - **Smart tagging** – auto-closes tags, renames the closing tag with the opening one, and wraps existing text for `<b>`, `<strong>`, `<s>`, `<i>`, `<u>`.
 - **Templates** – `@` + Enter in HTML inserts a page skeleton; `#` + Enter in CSS (or inside an HTML `<style>` block) inserts a base stylesheet. Works whether or not the suggestion list is already open.
 - **HTML → CSS sync** – appends missing `#id{}` and `.class{}` rules (Polish and other non-ASCII names included) to the linked stylesheet and reports ids and classes no longer used in HTML. A page that links no stylesheet uses `styl.css` / `style.css` or another CSS file next to it (or in `css/`), else a new `styl.css`, and on save offers **Add Link** to put the `<link rel="stylesheet">` in its `<head>`.
@@ -111,6 +123,7 @@ Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored 
 | `workflowOptimizer.inlineDelayMs` | `700` | AUTO mode: delay before a line suggestion, in ms |
 | `workflowOptimizer.contextLimit` | `20000` | Characters of project files and attachments sent with a Workflow Enhancer request (min. 2000) |
 | `workflowOptimizer.enableJsTemplates` | `true` | JavaScript `if(` / `for(` / `while(` / `do while` templates |
+| `workflowOptimizer.enablePageCheck` | `true` | Page check with quick fixes in HTML and PHP pages |
 
 The extension sets `html.autoClosingTags` to `false` by default to avoid duplicate closing tags.
 

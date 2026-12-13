@@ -37,6 +37,7 @@ export interface Settings {
   /** Characters of project files and attachments sent with one Workflow Enhancer request. */
   contextLimit: number;
   enableJsTemplates: boolean;
+  enablePageCheck: boolean;
 }
 
 const explicitValue = <T>(c: vscode.WorkspaceConfiguration, key: string): T | undefined => {
@@ -67,6 +68,7 @@ export function settings(scope?: vscode.ConfigurationScope): Settings {
     localEndpoint: c.get<string>(LOCAL_ENDPOINT_KEY, '').trim(),
     contextLimit: Math.max(2000, c.get<number>('contextLimit', 20000)),
     enableJsTemplates: c.get<boolean>('enableJsTemplates', true),
+    enablePageCheck: c.get<boolean>('enablePageCheck', true),
   };
 }
 

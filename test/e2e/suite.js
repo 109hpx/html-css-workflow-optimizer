@@ -411,6 +411,69 @@ test('DOM scaffolding: saving generates the onclick handler from the inputs', as
 
 // ---------- Status bar menus and help ----------
 
+const pageProblems = uri => vscode.languages.getDiagnostics(uri).filter(d => d.source === 'Workflow Optimizer');
+const problemCodes = uri => pageProblems(uri).map(d => d.code).sort().join(',');
+const waitProblems = (ed, codes, what) => waitFor(() => problemCodes(ed.document.uri) === codes, what, 8000)
+  .catch(() => { throw new Error(`${what}: problems are "${problemCodes(ed.document.uri)}"`); });
+/** Runs a quick fix the way the light bulb does: the action's edit, then its command. */
+async function runFix(ed, code, title) {
+  const d = pageProblems(ed.document.uri).find(x => x.code === code);
+  assert.ok(d, `no ${code} problem`);
+  const actions = await vscode.commands.executeCommand('vscode.executeCodeActionProvider', ed.document.uri, d.range, vscode.CodeActionKind.QuickFix.value);
+  const action = actions.find(a => a.title === title);
+  assert.ok(action, `no "${title}" among: ${actions.map(a => a.title).join(' | ')}`);
+  if (action.edit) await vscode.workspace.applyEdit(action.edit);
+  if (action.command) await vscode.commands.executeCommand(action.command.command, ...(action.command.arguments ?? []));
+}
+
+test('Page check: problems are listed; quick fixes add doctype, lang, charset, </div>, alt and the stylesheet', async () => {
+  fs.mkdirSync(path.join(ws, 'check'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'check', 'logo.png'), '');
+  const ed = await open('check/strona.html', '<html>\n<head>\n    <title>T</title>\n    <link rel="stylesheet" href="css/styl.css">\n</head>\n<body>\n    <div id="baner">\n        <img src="logo.png">\n</body>\n</html>\n');
+  await waitProblems(ed, 'alt,charset,doctype,lang,missing-file,unclosed', 'problems on open');
+  await runFix(ed, 'doctype', 'Add <!DOCTYPE html>');
+  await waitProblems(ed, 'alt,charset,lang,missing-file,unclosed', 'after doctype');
+  await runFix(ed, 'lang', 'Add lang="pl"');
+  await waitProblems(ed, 'alt,charset,missing-file,unclosed', 'after lang');
+  await runFix(ed, 'charset', 'Add <meta charset="UTF-8">');
+  await waitProblems(ed, 'alt,missing-file,unclosed', 'after charset');
+  await runFix(ed, 'unclosed', 'Add </div> before </body>');
+  await waitProblems(ed, 'alt,missing-file', 'after </div>');
+  // The light bulb's preferred fix (Shift+Alt+. / Auto Fix) at the cursor: the alt snippet leaves the cursor inside alt="".
+  const alt = pageProblems(ed.document.uri).find(d => d.code === 'alt');
+  place(ed, alt.range.start.line, alt.range.start.character + 1);
+  await vscode.commands.executeCommand('editor.action.autoFix');
+  await waitFor(() => ed.document.getText().includes(' alt=""'), 'alt=""');
+  await typeChars('logo');
+  await runFix(ed, 'missing-file', 'Create "css/styl.css"');
+  await waitFor(() => fs.existsSync(path.join(ws, 'check', 'css', 'styl.css')), 'css/styl.css created');
+  await waitProblems(ed, '', 'no problems left');
+  assert.strictEqual(ed.document.getText(), '<!DOCTYPE html>\n<html lang="pl">\n<head>\n    <meta charset="UTF-8">\n    <title>T</title>\n    <link rel="stylesheet" href="css/styl.css">\n</head>\n<body>\n    <div id="baner">\n        <img src="logo.png" alt="logo">\n    </div>\n</body>\n</html>\n');
+});
+
+test('Page check: duplicate id, misspelled image and letter case are fixed; PHP values are skipped; the setting turns it off', async () => {
+  fs.mkdirSync(path.join(ws, 'check2', 'img'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'check2', 'img', 'kwiat.jpg'), '');
+  fs.writeFileSync(path.join(ws, 'check2', 'Skrypt.js'), '');
+  const ed = await open('check2/czesc.html', '<div id="menu"></div>\n<p id="menu"></p>\n<img src="img/kwiat.png" alt="">\n<script src="skrypt.js"></script>\n');
+  await waitProblems(ed, 'duplicate-id,file-case,missing-file', 'problems on open');
+  await runFix(ed, 'missing-file', 'Change to "img/kwiat.jpg"');
+  await waitProblems(ed, 'duplicate-id,file-case', 'after the image');
+  await runFix(ed, 'file-case', 'Change to "Skrypt.js"');
+  await waitProblems(ed, 'duplicate-id', 'after the letter case');
+  await runFix(ed, 'duplicate-id', 'Rename this id');
+  await typeChars('opis');
+  await expectText(ed, '<div id="menu"></div>\n<p id="opis"></p>\n<img src="img/kwiat.jpg" alt="">\n<script src="Skrypt.js"></script>\n', 'fixed page');
+  await waitProblems(ed, '', 'no problems left');
+
+  const php = await open('check2/lista.php', '<?php $plik = "a.jpg"; ?>\n<img src="<?= $plik ?>" alt="">\n<?php echo "<div>"; ?>\n</div>\n<img src="brak.png">\n');
+  await waitProblems(php, 'alt,missing-file', 'PHP page problems');
+  await set('enablePageCheck', false);
+  await waitProblems(php, '', 'cleared by the setting');
+  await set('enablePageCheck', undefined);
+  await waitProblems(php, 'alt,missing-file', 'back with the setting on');
+});
+
 async function withMenu(command, steps) {
   const done = vscode.commands.executeCommand(command);
   await sleep(700);

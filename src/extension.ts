@@ -8,6 +8,7 @@ import { registerProposalProvider } from './ai/fileChanges';
 import { disposeFolderAccess, folderAccessCommand, revokeFolder } from './ai/folderAccess';
 import { clearApiKeyCommand, setApiKeyCommand, verifyKey } from './ai/keyCommands';
 import { errorMessage, isEnabled, isMarkupLanguage, isPageFile } from './config';
+import { PageCheck } from './check/pageCheck';
 import { StatementTemplates } from './js/statementTemplates';
 import { PhpSetup } from './phpSetup';
 import { migrateSettings } from './migrate';
@@ -29,6 +30,7 @@ export function activate(context: vscode.ExtensionContext): void {
     new TagEditor(),
     new TemplateOnEnter(),
     new StatementTemplates(),
+    new PageCheck(),
     new StatusBar(),
     new PhpSetup(log),
     new KeyFieldSync(verifyKey, log),

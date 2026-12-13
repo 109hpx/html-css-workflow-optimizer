@@ -52,6 +52,7 @@ const TYPING: readonly HelpItem[] = [
   { label: 'for(', description: 'JavaScript', detail: 'Alone on a line: insert for (let i = 0; i < …; i++) { }; Tab moves from the limit to the body.' },
   { label: 'while(', description: 'JavaScript', detail: 'Alone on a line: insert while (i < 10) { … i++; }.' },
   { label: 'do while', description: 'JavaScript', detail: 'Alone on a line: insert do { … i++; } while (i < 10);.' },
+  { label: IS_MAC ? 'Cmd+.' : 'Ctrl+.', description: 'HTML, PHP', detail: 'On a page problem (underlined; listed in the Problems panel): show its quick fixes, for example Add lang="pl" or Add </div> before </body>.' },
   { label: formatKey('alt+\\'), description: 'Inline helper', detail: 'Show inline suggestions (VS Code built-in); Tab accepts, Esc dismisses.' },
   { label: IS_MAC ? 'Cmd+S' : 'Ctrl+S', description: 'HTML, PHP', detail: 'Save: generates DOM handlers from <input> elements above an inline <script> and syncs ids and classes to CSS.' },
 ];
