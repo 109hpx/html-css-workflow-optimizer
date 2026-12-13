@@ -1,5 +1,8 @@
-import { closestNames } from './jsRules';
-import type { FixPlan, PageNames, PageProblem } from './pageRules';
+import { closestNames, editDistance } from './jsRules';
+import { removeTag } from './pageRules';
+import type { FixPlan, PageNames, PageProblem, TextChange } from './pageRules';
+
+const shift = (c: TextChange, by: number): TextChange => ({ ...c, start: c.start + by, end: c.end + by });
 
 const words = (s: string): string[] => s.trim().split(/\s+/);
 
@@ -115,6 +118,7 @@ const MEANT: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'font-weight': { bolt: 'bold', heavy: 'bold' },
 };
 const COLOR_PROPS = new Set(words('color background-color border-color border-top-color border-right-color border-bottom-color border-left-color outline-color text-decoration-color caret-color column-rule-color accent-color fill stroke'));
+const TEXT_DECORATION_LINES = words('none underline overline line-through blink');
 const BORDER_SHORTHANDS = new Set(words('border border-top border-right border-bottom border-left outline column-rule'));
 /** Properties whose numbers need a unit (0 excepted). */
 const LENGTH_PROPS = new Set(words(`
@@ -298,7 +302,14 @@ function declaration(text: string, masked: Sliceable, start: number, end: number
   const maskedValue = masked.slice(valueOffset, start + seg.trimEnd().length);
 
   if (!/^-{0,2}[a-zA-Z][\w-]*$/.test(nameText)) {
-    problems.push({ code: 'css-declaration', ...at(nameStart, nameStart + nameText.length), severity: 'error', message: `"${nameText}" is not a property name.`, fixes: [] });
+    // "background color": a space where the property has "-".
+    const joined = nameText.trim().split(/\s+/).join('-').toLowerCase();
+    const near = /^[a-z\s-]+$/i.test(nameText) ? (CSS_PROPERTIES.has(joined) ? [joined] : closestNames(joined, CSS_PROPERTIES).slice(0, 1)) : [];
+    problems.push({
+      code: 'css-declaration', ...at(nameStart, nameStart + nameText.length), severity: 'error',
+      message: `"${nameText}" is not a property name${near.length ? `: did you mean "${near[0]}"?` : '.'}`,
+      fixes: near.map(n => change(`Change to "${n}"`, base + nameStart, base + nameStart + nameText.length, n, true)),
+    });
     return problems;
   }
   if (name.startsWith('--') || /^-(?:webkit|moz|ms|o)-/.test(name)) return problems;
@@ -334,7 +345,9 @@ function declaration(text: string, masked: Sliceable, start: number, end: number
   // Functions and vendor values (-webkit-box) are fallbacks written on purpose.
   const plain = !/[(]|(?:^|\s)-(?:webkit|moz|ms|o)-/.test(valueText);
   const earlier = frame.props.get(name);
-  if (earlier && plain && earlier.value !== valueText.trim()) {
+  // Different units are a fallback on purpose: min-height: 100vh; min-height: 100dvh.
+  const units = (v: string): string => [...v.matchAll(/\d([a-z%]+)/gi)].map(m => m[1].toLowerCase()).sort().join(',');
+  if (earlier && plain && earlier.value !== valueText.trim() && units(earlier.value) === units(valueText)) {
     problems.push({
       code: 'css-duplicate', start: earlier.start, end: earlier.end, severity: 'warning',
       message: `"${name}" is set again later in this rule, so this value is never used.`,
@@ -389,7 +402,7 @@ function declaration(text: string, masked: Sliceable, start: number, end: number
   // Colors.
   for (const t of toks) {
     if (/^#/.test(t.text) && !/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(t.text)) {
-      problems.push({ code: 'css-color', ...vAt(t), severity: 'error', message: `"${t.text}" is not a color: # needs 3 or 6 hexadecimal digits (0-9, a-f).`, fixes: [] });
+      problems.push({ code: 'css-color', ...vAt(t), severity: 'error', message: `"${t.text}" is not a color: # needs 3, 4, 6 or 8 hexadecimal digits (0-9, a-f).`, fixes: [] });
     }
   }
   const idents = toks.filter(t => /^-?[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ][\wÀ-ɏ-]*$/.test(t.text) && !/^-(?:webkit|moz|ms|o)-/i.test(t.text));
@@ -416,6 +429,21 @@ function declaration(text: string, masked: Sliceable, start: number, end: number
       problems.push({
         code: 'css-value', ...vAt(t), severity: 'error',
         message: `"${t.raw}" is not a border style, width or color${near.length ? `: did you mean "${near[0]}"?` : '.'}`,
+        fixes: near.map((n, k) => fixTok(t, `Change to "${n}"`, n, k === 0)),
+      });
+    }
+  }
+
+  // text-decoration: underline / overline / line-through, a style and a color.
+  if (name === 'text-decoration' || name === 'text-decoration-line') {
+    const ok = [...TEXT_DECORATION_LINES, ...(name === 'text-decoration' ? ['solid', 'double', 'dotted', 'dashed', 'wavy', 'auto', 'from-font'] : [])];
+    for (const t of idents) {
+      const w = t.text.toLowerCase();
+      if (ok.includes(w) || (name === 'text-decoration' && CSS_COLORS.has(w))) continue;
+      const near = POLISH_COLORS[w] && name === 'text-decoration' ? [POLISH_COLORS[w]] : closestNames(w, ok);
+      problems.push({
+        code: 'css-value', ...vAt(t), severity: 'error',
+        message: `"${t.raw}" is not a value of ${name}${near.length ? `: did you mean "${near[0]}"?` : ` (${TEXT_DECORATION_LINES.join(', ')}).`}`,
         fixes: near.map((n, k) => fixTok(t, `Change to "${n}"`, n, k === 0)),
       });
     }
@@ -468,8 +496,19 @@ export function checkCss(css: string, base: number, ctx: CssContext): PageProble
   const checkSelector = (s: number, e: number, inKeyframes: boolean): void => {
     const prelude = masked.slice(s, e);
     if (inKeyframes || /^\s*@/.test(prelude) || KEYFRAME_SELECTOR.test(prelude)) return;
-    if (/^\s*\/\//.test(prelude)) return;
-    for (const t of typeSelectors(prelude)) {
+    // "// comment" before a selector: it becomes part of the selector and the browser drops the whole rule.
+    let clean = prelude;
+    for (const m of prelude.matchAll(/(^|\n)([ \t]*)(\/\/[^\n]*)/g)) {
+      const at0 = s + m.index! + m[1].length + m[2].length;
+      const comment = css.slice(at0, at0 + m[3].length);
+      problems.push({
+        code: 'css-comment', ...at(at0, at0 + 2), severity: 'error',
+        message: 'CSS has no // comments: this line becomes part of the selector below, so the browser ignores that whole rule. Use /* … */.',
+        fixes: [change('Change to /* … */', base + at0, base + at0 + comment.length, `/* ${comment.slice(2).trim()} */`, true)],
+      });
+      clean = clean.slice(0, m.index! + m[1].length) + blank(m[2] + m[3]) + clean.slice(m.index! + m[0].length);
+    }
+    for (const t of typeSelectors(clean)) {
       const w = t.text.toLowerCase();
       if (HTML_TAGS.has(w) || w.includes('-')) continue;
       const before = prelude[t.start - 1] ?? '';
@@ -482,10 +521,11 @@ export function checkCss(css: string, base: number, ctx: CssContext): PageProble
       if (ids?.has(t.text)) fixes.push(change(`Change to "#${t.text}" (the id)`, p0, p1, `#${t.text}`, true));
       if (classes?.has(t.text)) fixes.push(change(`Change to ".${t.text}" (the class)`, p0, p1, `.${t.text}`, !fixes.length));
       // "dvi" is a misspelled tag; "menu1" or "lewy_panel" are rather an id or a class.
-      const tags = /[\d_]/.test(t.text) ? [] : closestNames(w, HTML_TAGS).slice(0, 2);
+      const tags = /[\d_]/.test(t.text) ? [] : closestNames(w, HTML_TAGS).filter(n => editDistance(n, w) <= (w.length >= 7 ? 2 : 1)).slice(0, 2);
       for (const tag of tags) fixes.push(change(`Change to "${tag}"`, p0, p1, tag, !fixes.length));
       if (!ids && !fixes.some(f => f.title.includes('(the'))) {
-        fixes.push(change(`Change to "#${t.text}" (an id)`, p0, p1, `#${t.text}`, !fixes.length), change(`Change to ".${t.text}" (a class)`, p0, p1, `.${t.text}`));
+        // Without the page "#" or "." is a guess: Ctrl+. offers both, "fix all" leaves the choice to you.
+        fixes.push(change(`Change to "#${t.text}" (an id)`, p0, p1, `#${t.text}`), change(`Change to ".${t.text}" (a class)`, p0, p1, `.${t.text}`));
       }
       if (!fixes.length) {
         for (const n of closestNames(t.text, [...(ids?.keys() ?? []), ...(classes ?? [])])) {
@@ -523,7 +563,7 @@ export function checkCss(css: string, base: number, ctx: CssContext): PageProble
       if (top.kind === 'root') {
         problems.push({
           code: 'css-brace', ...at(i, i + 1), severity: 'error', message: 'This "}" closes nothing.',
-          fixes: [change('Remove this "}"', base + i, base + i + 1, '', true)],
+          fixes: [{ title: 'Remove this "}"', preferred: true, changes: [shift(removeTag(css, i, i + 1), base)] }],
         });
       } else {
         if (top.kind === 'decls') problems.push(...declarationSegment(css, masked, segStart, i, base, top, ctx));

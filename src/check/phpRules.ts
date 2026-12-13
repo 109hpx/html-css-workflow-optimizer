@@ -2,6 +2,7 @@ import { phpBlocks } from '../sync/htmlParse';
 import type { Schema } from '../sql/sqlText';
 import { maskPhpCode } from './formRules';
 import { closestNames, editDistance } from './jsRules';
+import { removeTag } from './pageRules';
 import type { FixPlan, PageProblem } from './pageRules';
 import { checkSql } from './sqlRules';
 
@@ -304,7 +305,7 @@ export function checkPhp(text: string, ctx: PhpContext): PageProblem[] {
         else {
           problems.push({
             code: 'php-brace', start: j, end: j + 1, severity: 'error', message: 'This "}" closes nothing.',
-            fixes: [change('Remove this "}"', j, j + 1, '', true)],
+            fixes: [{ title: 'Remove this "}"', preferred: true, changes: [removeTag(text, j, j + 1)] }],
           });
         }
       }

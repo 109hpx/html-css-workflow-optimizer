@@ -1,0 +1,16 @@
+.ramka {
+    font-size: 14px;
+    margin-top: 10px;
+    border: 1px solid gray;
+    color: navy;
+    text-decoration: underline;
+}
+
+ul li {
+    list-style: none;
+    padding: 5px;
+}
+#licznik {
+    font-weight: bolder;
+    color: #12345;
+}

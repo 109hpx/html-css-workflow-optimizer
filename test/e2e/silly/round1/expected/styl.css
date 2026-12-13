@@ -1,0 +1,18 @@
+body {
+    background-color: #f0f0f0;
+    font-size: 16px;
+    color: red;
+}
+#baner {
+    height: 100px;
+    text-align: center;
+}
+.menu li {
+    display: inline-block;
+    margin: 10px;
+    color: blue;
+}
+/* stopka */
+#stopka {
+    padding: 5px
+}

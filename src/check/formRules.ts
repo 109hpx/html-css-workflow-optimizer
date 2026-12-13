@@ -111,6 +111,18 @@ export function maskPhpCode(text: string): string {
       const end = close === -1 ? n : close + 2;
       out += blank(code.slice(i, end));
       i = end;
+    } else if (c === '<' && code.startsWith('<<<', i)) {
+      // Heredoc / nowdoc: its text is a string up to the line that starts with the closing name.
+      const open = /^<<<[ \t]*(["']?)([A-Za-z_]\w*)\1[ \t]*\r?\n/.exec(code.slice(i));
+      const close = open ? new RegExp(`^[ \\t]*${open[2]}\\b`, 'm').exec(code.slice(i + open[0].length)) : null;
+      if (!open || !close) {
+        out += c;
+        i++;
+        continue;
+      }
+      const end = i + open[0].length + close.index + close[0].length;
+      out += '"' + blank(code.slice(i + 1, end - 1)) + '"';
+      i = end;
     } else if (c === '"' || c === "'") {
       let j = i + 1;
       while (j < n && code[j] !== c) j += code[j] === '\\' ? 2 : 1;
@@ -272,7 +284,9 @@ function phpProblems(text: string, ctx: PageContext): PageProblem[] {
   // mysqli: the connection, the queries and the results.
   const connect = /(\$\w+)\s*=\s*@?\s*(mysqli_connect|new\s+mysqli)\s*\(/.exec(code);
   const conn = connect?.[1] ?? '$conn';
-  if (connect && !/\bmysqli_close\s*\(|->\s*close\s*\(\s*\)/.test(code)) {
+  // A file that only connects (db.php, polaczenie.php) is included by the pages that query: they close it.
+  const queries = /\bmysqli_(?!connect\b)\w+\s*\(|->\s*(?:query|prepare)\s*\(/.test(code) || /["']\s*(?:SELECT|INSERT|UPDATE|DELETE)\b/i.test(phpOnly(text));
+  if (connect && queries && !/\bmysqli_close\s*\(|->\s*close\s*\(\s*\)/.test(code)) {
     const lastUse = code.lastIndexOf(conn);
     const block = phpBlocks(text).find(([s, e]) => lastUse >= s && lastUse < e);
     const indent = indentAt(text, connect.index);

@@ -674,6 +674,30 @@ test('SQL check: a .sql file gets ";", keywords, quotes, a column and IS NULL fi
   await waitProblems(ed, '', 'no SQL problems');
 });
 
+// Small projects full of typical beginner mistakes (test/e2e/silly/roundN): every file is fixed with one
+// "fix all" and must then read exactly like expected/<file>. The pages, styles, scripts, PHP and .sql of a
+// round check one another (ids, classes, tables and columns), the way they do in a real project folder.
+for (const round of fs.readdirSync(path.join(__dirname, 'silly'))) {
+  test(`Silly mistakes, ${round}: fix all turns each HTML, CSS, JS, PHP and SQL file into the corrected version`, async () => {
+    const from = path.join(__dirname, 'silly', round);
+    const dir = path.join(ws, `silly-${round}`);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of fs.readdirSync(from)) if (f !== 'expected') fs.copyFileSync(path.join(from, f), path.join(dir, f));
+    for (const f of fs.readdirSync(path.join(from, 'expected'))) {
+      const want = fs.readFileSync(path.join(from, 'expected', f), 'utf8');
+      const ed = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(path.join(dir, f)));
+      if (want === ed.document.getText()) continue;
+      await waitFor(() => pageProblems(ed.document.uri).length > 0, `${f}: problems`, 8000);
+      await fixAllInFile(ed);
+      await waitFor(() => ed.document.getText() === want, `${f} after fix all`, 8000).catch(() => {
+        const got = ed.document.getText().split('\n');
+        const line = want.split('\n').findIndex((l, i) => l !== got[i]);
+        throw new Error(`${f}, line ${line + 1}: got ${JSON.stringify(got[line])}, expected ${JSON.stringify(want.split('\n')[line])}`);
+      });
+    }
+  });
+}
+
 // ---------- HTML generators (run on purpose only) ----------
 
 test('Generate Table: a 3x2 table with a header row at the cursor; Tab goes through the cells', async () => {
@@ -817,9 +841,24 @@ test('Workflow Enhancer: Preview shows the code in the editor, Apply keeps it', 
   assert.ok(requests[0].messages[1].content.includes('Instruction: use flexbox'));
 });
 
+test('Workflow Enhancer: a provider that is briefly overloaded (HTTP 503) is asked again by itself', async () => {
+  requests.length = 0;
+  replies.push({ status: 503, body: { error: { message: 'This model is currently experiencing high demand. Please try again later.' } } }, '.a{display:grid}');
+  const ed = await open('busy.css', '.a{float:left}\n.b{}\n');
+  await enhance(ed, async () => {
+    await afterRequest(2);
+    await acceptPrimary(); // Preview: no error was shown in between
+    await waitFor(() => ed.document.getText().startsWith('.a{display:grid}'), 'preview after the automatic retry');
+    await sleep(400);
+    await acceptPrimary(); // Apply
+  });
+  assert.strictEqual(ed.document.getText(), '.a{display:grid}\n.b{}\n');
+  assert.deepStrictEqual(requests[0], requests[1]);
+});
+
 test('Workflow Enhancer: a failed request offers Retry, which succeeds', async () => {
   requests.length = 0;
-  replies.push({ status: 500, body: { error: { message: 'temporary failure' } } }, '.a{display:grid}');
+  replies.push({ status: 400, body: { error: { message: 'temporary failure' } } }, '.a{display:grid}');
   const ed = await open('retry.css', '.a{float:left}\n.b{}\n');
   await enhance(ed, async () => {
     await afterRequest(1);

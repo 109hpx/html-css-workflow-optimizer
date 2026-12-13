@@ -46,6 +46,21 @@ const DEFAULTS: Record<KeyedProvider, ProviderDefaults> = {
 
 const SET_KEY_HINT = 'Run "Workflow Optimizer: Set API Key".';
 const LIMIT_TEXT = /RESOURCE_EXHAUSTED|quota|rate.?limit|limit (?:reached|exceeded)|exceeded your|too many requests/i;
+/** The provider is overloaded or briefly down ("This model is currently experiencing high demand"): worth another try. */
+const BUSY_STATUS = new Set([500, 502, 503, 504, 529]);
+const BUSY_TEXT = /overloaded|high demand|temporarily unavailable|service unavailable|try again later/i;
+/** Pauses before the second and third try of a request the provider was too busy to answer. */
+export const busyRetry = { delaysMs: [1500, 4000] };
+
+/** Waits, or stops early with the abort of the request. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = (): void => { clearTimeout(timer); reject(signal.reason); };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 const endpointOf = (c: ProviderConfig, d: ProviderDefaults): string => c.endpoint || d.endpoint;
 
@@ -108,6 +123,10 @@ function httpError(provider: AiProvider, status: number, raw: string, data: any,
   if (status === 429 || LIMIT_TEXT.test(text)) {
     return new AiError(`${label} reached its usage limit (HTTP ${status}): ${text}`, undefined, 'limit', retryAfter(headers, data));
   }
+  if (BUSY_STATUS.has(status) || BUSY_TEXT.test(text)) {
+    // Not the model's fault: no "Select Model" here, and Fallback mode goes on to the next provider.
+    return new AiError(`${label} is overloaded or briefly unavailable (HTTP ${status}): ${text}${/try again/i.test(text) ? '' : ' Try again in a moment.'}`, undefined, 'unavailable');
+  }
   if (status === 413 || /request too large|context.?length|maximum context|too many tokens|reduce (?:the length|your message)/i.test(text)) {
     return new AiError(`${label} rejected the request as too large (HTTP ${status}). Lower Context Limit in the settings or attach fewer files.`, undefined, 'unavailable');
   }
@@ -152,8 +171,16 @@ async function postStream(
   watchdog: Watchdog,
   onData: (data: any) => void,
 ): Promise<void> {
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal });
-  watchdog.kick();
+  let res: Response;
+  for (let attempt = 0; ; attempt++) {
+    res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal });
+    watchdog.kick();
+    if (res.ok || !BUSY_STATUS.has(res.status) || attempt >= busyRetry.delaysMs.length) break;
+    // Busy: nothing has been received yet, so the same request can simply be sent again.
+    await res.body?.cancel().catch(() => undefined);
+    await pause(busyRetry.delaysMs[attempt], signal);
+    watchdog.kick();
+  }
   if (!res.ok) {
     const raw = await res.text();
     throw httpError(c.provider, res.status, raw, parseJson(raw), res.headers);

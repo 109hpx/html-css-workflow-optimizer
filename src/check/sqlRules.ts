@@ -202,6 +202,7 @@ export function checkSql(sql: string, base: number, ctx: SqlContext): PageProble
       }
       if (KEYWORDS.has(w.upper) && !w.text.startsWith('`')) continue;
       if (/^\s*\(/.test(after)) continue; // a function
+      if (/[@:]$/.test(before)) continue; // @variable, :parameter
       if (ws[i - 1]?.upper === 'AS') {
         if (clause === 'SELECT') selectAliases.add(w.text.toLowerCase());
         continue;
@@ -245,10 +246,62 @@ export function checkSql(sql: string, base: number, ctx: SqlContext): PageProble
       if (aliases.has(name.toLowerCase()) || selectAliases.has(name.toLowerCase()) || all.some(c => c.toLowerCase() === name.toLowerCase())) continue;
       if (clause === 'FROM' || clause === 'JOIN' || clause === 'INTO' && parens === 0 || clause === 'LIMIT' || clause === 'USING') continue;
       const near = closestNames(name, all);
+      // imie = Jan: a word after a comparison that is no column is text without quotes.
+      const cmp = /(?:=|<>|!=|<|>|\bLIKE)\s*$/i.exec(before);
+      const left = cmp ? ws[i - 1]?.text.replace(/`/g, '') : undefined;
+      const leftType = left ? tables.map(t => ctx.types?.get(`${t}.${left}`.toLowerCase())).find(Boolean) : undefined;
+      const isText = cmp && !ctx.inPhp && (!near.length || (leftType !== undefined && TEXT_TYPES.test(leftType)));
+      const quote = change(`Change to '${w.text}'`, base + w.start, base + w.end, `'${w.text}'`, true);
       problems.push({
-        code: 'sql-column', ...at(w.start, w.end), severity: 'warning',
-        message: `No column "${name}" in ${tables.join(', ')}${near.length ? `: did you mean "${near[0]}"?` : ` (${all.slice(0, 8).join(', ')}${all.length > 8 ? '…' : ''}).`}`,
-        fixes: near.map((n, k) => change(`Change to "${n}"`, base + w.start, base + w.end, n, k === 0)),
+        code: isText ? 'sql-text-quotes' : 'sql-column', ...at(w.start, w.end), severity: isText ? 'error' : 'warning',
+        message: isText
+          ? `"${name}" is not a column of ${tables.join(', ')}: text values need quotes, '${name}'.`
+          : `No column "${name}" in ${tables.join(', ')}${near.length ? `: did you mean "${near[0]}"?` : ` (${all.slice(0, 8).join(', ')}${all.length > 8 ? '…' : ''}).`}`,
+        fixes: isText ? [quote, ...near.filter(n => n.toLowerCase() !== left?.toLowerCase()).map(n => change(`Change to "${n}" (a column)`, base + w.start, base + w.end, n))] : near.map((n, k) => change(`Change to "${n}"`, base + w.start, base + w.end, n, k === 0)),
+      });
+    }
+
+    // == is not SQL: one "=" compares.
+    for (const m of text.matchAll(/==/g)) {
+      const pos = s + m.index!;
+      problems.push({
+        code: 'sql-equals', ...at(pos, pos + 2), severity: 'error', message: 'SQL compares with one "=", not "==".',
+        fixes: [change('Change to "="', base + pos, base + pos + 2, '=', true)],
+      });
+    }
+
+    // LIKE 'A*': the wildcards of SQL are % (any text) and _ (one character).
+    for (const m of text.matchAll(/\bLIKE\s+(['"])/gi)) {
+      const open = s + m.index! + m[0].length;
+      const close = masked.indexOf(m[1], open);
+      if (close < 0) continue;
+      const pattern = sql.slice(open, close);
+      if (!pattern.includes('*') || pattern.includes('%')) continue;
+      const fixed = pattern.replace(/\*/g, '%');
+      problems.push({
+        code: 'sql-like', ...at(open, close), severity: 'error', message: `In LIKE "*" is an ordinary character: any text is "%" ('${fixed}').`,
+        fixes: [change(`Change to '${fixed}'`, base + open, base + close, fixed, true)],
+      });
+    }
+
+    // ORDER imie / GROUP klasa: BY is missing.
+    for (const m of text.matchAll(/\b(ORDER|GROUP)(\s+)(?!BY\b)(?=[A-Za-z_`])/gi)) {
+      const pos = s + m.index! + m[1].length;
+      if (/^\s*(?:CREATE|ALTER)\b/i.test(text)) break;
+      const by = m[1] === m[1].toLowerCase() ? ' by' : ' BY';
+      problems.push({
+        code: 'sql-keyword', ...at(s + m.index!, pos), severity: 'error', message: `${m[1].toUpperCase()} needs BY: ${m[1].toUpperCase()} BY column.`,
+        fixes: [change(`Add "${by.trim()}"`, base + pos, base + pos, by, true)],
+      });
+    }
+
+    // A "," right before ")" or FROM: one comma too many.
+    for (const m of text.matchAll(/,(\s*)(?=\)|\bFROM\b)/gi)) {
+      const pos = s + m.index!;
+      const next = /^\s*(\)|FROM)/i.exec(text.slice(m.index! + 1))![1];
+      problems.push({
+        code: 'sql-comma', ...at(pos, pos + 1), severity: 'error', message: `There is nothing after this "," before ${next.toUpperCase()}: remove it.`,
+        fixes: [change('Remove ","', base + pos, base + pos + 1, '', true)],
       });
     }
 

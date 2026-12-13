@@ -7,7 +7,7 @@ import { checkCss } from './cssRules';
 import { checkFormsAndPhp } from './formRules';
 import { checkHtml } from './htmlRules';
 import { checkScript } from './jsRules';
-import { FixPlan, PageContext, PageNames, PageProblem, TextChange, checkPage, fileRefs, pageNames, resolveRef } from './pageRules';
+import { FixPlan, PageContext, PageNames, PageProblem, TextChange, checkPage, combineProblems, fileRefs, pageNames, resolveRef } from './pageRules';
 import { checkPhp, includedPaths } from './phpRules';
 import { checkSql } from './sqlRules';
 
@@ -163,16 +163,7 @@ function checkMarkup(text: string, ctx: PageContext): PageProblem[] {
     const included = dir ? includedPaths(text).map(p => readLocalFile(path.resolve(dir, p))).filter((t): t is string => t !== undefined) : [];
     problems.push(...checkPhp(text, { eol: ctx.eol, ...schemaNear(ctx.file), included }));
   }
-  // Two rules may report the same spot (an unclosed tag that is also misspelled): keep the first.
-  const seen = new Set<string>();
-  return problems
-    .sort((a, b) => a.start - b.start)
-    .filter(p => {
-      const key = `${p.start}:${p.end}:${p.message}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+  return combineProblems(problems);
 }
 
 /** Problems of any checked document. */

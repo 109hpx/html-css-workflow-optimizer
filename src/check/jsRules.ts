@@ -61,6 +61,13 @@ const GLOBAL_OBJECTS: Readonly<Record<string, string>> = {
   math: 'Math', MATH: 'Math', Document: 'document', DOCUMENT: 'document', docment: 'document', documnet: 'document',
   dokument: 'document', doument: 'document', Console: 'console', CONSOLE: 'console', konsole: 'console', consle: 'console',
 };
+/** Global objects a misspelled name before "." is compared with ("consol.log", "windoe.alert"). */
+const KNOWN_GLOBALS = ['document', 'console', 'window', 'Math', 'JSON', 'Number', 'String', 'Array', 'Object', 'Date', 'localStorage', 'sessionStorage', 'navigator', 'location', 'history', 'Promise'];
+/** True when the script gives the name a value somewhere (var, let, const, function, class, import, parameter, assignment). */
+function declaredAnywhere(code: string, name: string): boolean {
+  const n = name.split('$').join('\\$');
+  return new RegExp(`(?:\\b(?:var|let|const|function|class|import)\\s+|[,(]\\s*)${n}\\b|(?<![\\w$.])${n}\\s*=(?!=)`).test(code);
+}
 const GLOBAL_FUNCTIONS = ['parseInt', 'parseFloat', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'alert', 'prompt', 'confirm', 'isNaN'];
 const GLOBAL_BY_LOWER = new Map(GLOBAL_FUNCTIONS.map(f => [f.toLowerCase(), f]));
 /** Names a page's onclick="…" may call without defining them. */
@@ -90,13 +97,17 @@ export function editDistance(a: string, b: string): number {
   return d[a.length][b.length];
 }
 
+/** 1 when two names have the same letters in another order. */
+const sameLetters = (a: string, b: string): number => (a.split('').sort().join('') === b.toLowerCase().split('').sort().join('') ? 1 : 0);
+
 /** Up to three names close to `name` (letter case, typos, a missing or extra character or two). */
 export function closestNames(name: string, candidates: Iterable<string>): string[] {
   const want = name.toLowerCase();
   return [...new Set(candidates)]
     .map(c => ({ c, d: c.toLowerCase() === want ? 0 : editDistance(want, c.toLowerCase()) }))
     .filter(({ d }) => d <= Math.max(2, Math.floor(want.length / 3)))
-    .sort((a, b) => a.d - b.d || a.c.localeCompare(b.c))
+    // On a tie: the same letters in another order ("tabel" → table, not label), then a similar length.
+    .sort((a, b) => a.d - b.d || sameLetters(want, b.c) - sameLetters(want, a.c) || Math.abs(a.c.length - want.length) - Math.abs(b.c.length - want.length) || a.c.localeCompare(b.c))
     .slice(0, 3)
     .map(({ c }) => c);
 }
@@ -242,8 +253,16 @@ export function checkScript(code: string, base: number, ctx: ScriptContext): Pag
     });
   }
   for (const m of bare.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?=\.\s*(?!prototype\b)[A-Za-z_$])/g)) {
-    const right = GLOBAL_OBJECTS[m[1]];
-    if (!right || own.has(m[1])) continue;
+    const name = m[1];
+    // Only real misspellings: "data", "number" or "object" may well be a variable from another script.
+    const near = KNOWN_GLOBALS.includes(name) || name.length < 5 || defined.has(name) || declaredAnywhere(bare, name)
+      ? []
+      : closestNames(name, KNOWN_GLOBALS).filter(n => {
+        const d = editDistance(n.toLowerCase(), name.toLowerCase());
+        return d >= 1 && d <= (name.length >= 7 ? 2 : 1) && !(n.toLowerCase() + 's' === name.toLowerCase());
+      });
+    const right = GLOBAL_OBJECTS[name] ?? near[0];
+    if (!right || own.has(name)) continue;
     problems.push({
       code: 'js-name', ...at(m.index!, m.index! + m[1].length), severity: 'error',
       message: `"${m[1]}" is not defined: did you mean "${right}"?`,
@@ -387,13 +406,26 @@ export function checkScript(code: string, base: number, ctx: ScriptContext): Pag
 
   // getElementById('imie').innerHTML on an <input>, or .value on a <div>.
   if (ctx.ids) {
+    const uses: { id: string; prop: string; start: number }[] = [];
+    const idAt = (q: number): string | undefined => /^["']([\w-]+)["']/.exec(code.slice(q))?.[1];
     for (const m of bare.matchAll(/getElementById\(\s*(["'])\s*\1\s*\)\s*\.\s*(value|innerHTML|innerText|textContent)\b/g)) {
-      const q = m.index! + m[0].indexOf(m[1]);
-      const id = /^["']([\w-]+)["']/.exec(code.slice(q))?.[1];
-      const tag = id && ctx.ids.get(id);
+      const id = idAt(m.index! + m[0].indexOf(m[1]));
+      if (id) uses.push({ id, prop: m[2], start: m.index! + m[0].length - m[2].length });
+    }
+    // var info = document.getElementById('info'); … info.value: the variable holds that element (when set only once).
+    for (const m of bare.matchAll(/\b(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*document\s*\.\s*getElementById\(\s*(["'])\s*\2\s*\)\s*(?=;|\n|$)/g)) {
+      let q = m.index! + m[0].indexOf('getElementById(') + 'getElementById('.length;
+      while (/\s/.test(bare[q] ?? '')) q++;
+      const id = idAt(q);
+      const v = m[1].split('$').join('\\$');
+      if (!id || (bare.match(new RegExp(`(?<![\\w$.])${v}\\s*=(?!=)`, 'g'))?.length ?? 0) > 1) continue;
+      for (const u of bare.matchAll(new RegExp(`(?<![\\w$.])${v}\\s*\\.\\s*(value|innerHTML|innerText|textContent)\\b`, 'g'))) {
+        uses.push({ id, prop: u[1], start: u.index! + u[0].length - u[1].length });
+      }
+    }
+    for (const { id, prop, start } of uses) {
+      const tag = ctx.ids.get(id);
       if (!tag) continue;
-      const prop = m[2];
-      const start = m.index! + m[0].length - prop.length;
       const isField = TEXT_TAGS.has(tag);
       if (isField && prop !== 'value') {
         problems.push({
@@ -401,7 +433,7 @@ export function checkScript(code: string, base: number, ctx: ScriptContext): Pag
           message: `#${id} is an <${tag}>: its text is in .value, not .${prop}.`,
           fixes: [change('Change to "value"', base + start, base + start + prop.length, 'value', true)],
         });
-      } else if (!isField && prop === 'value' && !/^(?:button|option|li|meter|progress|output|data|param)$/.test(tag)) {
+      } else if (!isField && prop === 'value' && /^(?:div|p|span|h[1-6]|section|article|main|header|footer|nav|aside|td|th|label|b|strong|i|em|a|ul|ol|table|form|body|pre|code|small|mark|figure|figcaption|blockquote)$/.test(tag)) {
         problems.push({
           code: 'js-wrong-property', ...at(start, start + prop.length), severity: 'warning',
           message: `#${id} is a <${tag}>, which has no value: use .innerHTML or .textContent.`,

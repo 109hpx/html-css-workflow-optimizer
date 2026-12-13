@@ -13,7 +13,8 @@ export const KEY_SETTINGS: Readonly<Record<KeyedProvider, string>> = {
 /** What a key field shows once its key is in encrypted storage. */
 export const KEY_MARKER = '•••• saved (encrypted)';
 
-const KEY_PREFIXES: readonly [prefix: string, provider: KeyedProvider][] = [['gsk_', 'groq'], ['AIza', 'gemini-3.5-flash']];
+// Google keys: the classic "AIza…" and the newer "AQ.…" format.
+const KEY_PREFIXES: readonly [prefix: string, provider: KeyedProvider][] = [['gsk_', 'groq'], ['AIza', 'gemini-3.5-flash'], ['AQ.', 'gemini-3.5-flash']];
 const secretName = (p: AiProvider): string => `workflowOptimizer.apiKey.${p}`;
 const modelStateKey = (p: AiProvider): string => `workflowOptimizer.model.${p}`;
 

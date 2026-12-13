@@ -29,7 +29,8 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   | No `<!DOCTYPE html>`, no `lang` on `<html>`, no `<meta charset>` or `<title>` in `<head>` | Add it (`lang="pl"` or `"en"`; the title is left for you to type) |
   | `<img>` without `alt` | Add `alt=""` with the cursor inside |
   | The same `id` used twice | Select the second one for renaming |
-  | An unclosed tag, or an end tag without an opening one | Add the end tag before the parent's end tag (or at the end), or remove the stray one |
+  | An unclosed tag, or an end tag without an opening one | Add the end tag before the parent's end tag (or at the end), or remove the stray one (with its line, when it stands alone) |
+  | An end tag one letter off: `<h1>Title</h2>`, `<ul> … </ol>`, `<td>1</th>` | Change to `</h1>`, `</ul>`, `</td>` |
   | A stylesheet, script or image that does not exist | Change to a file with a similar name, or create the missing CSS / JS file |
   | A file name whose letter case differs from the file (works on Windows, not on most servers) | Change to the real name |
 
@@ -38,13 +39,14 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   | Problem | Quick fix |
   |---|---|
   | A DOM name with the wrong letter case or a typo: `getElementByID`, `innerHtml`, `lenght`, `Math.Random`, `parseint`, `.onClick`, `Document` | Change to the right name |
+  | A misspelled global object: `consol.log`, `conosle.log`, `windoe.alert`, `Mathh.floor`, `localStorag` (not when the script defines that name) | Change to `console`, `window`, `Math`, `localStorage`… |
   | `getElementById('x')` / `querySelector('#x')` with an id (or class) no element of the page has | Change to a similar id; `#` in getElementById and `.` in getElementsByClassName are removed, a missing `#` / `.` in querySelector is added |
   | `onclick="oblicz()"` but no function `oblicz` in the page's scripts | Create the function (in the page's `<script>`, in the `.js` file it loads, or in a new `<script>`), with the cursor in its body |
   | `onclick="oblicz"` (the function is named, not called) | Add `()` |
   | `addEventListener('onclick', …)`, or `addEventListener('click', oblicz())` / `.onclick = oblicz()` | Change to `'click'`; remove the `()` |
   | `if (a = 5)` | Change to `==` or `===` |
   | `a.value + b.value` (gives `"23"`, not `5`) | Wrap both in `Number(…)` |
-  | `.innerHTML` of an `<input>`, `.value` of a `<div>` | Change to `.value` / `.innerHTML` |
+  | `.innerHTML` of an `<input>`, `.value` of a `<div>` or `<p>` (also through a variable: `var info = document.getElementById('info'); info.value = …`) | Change to `.value` / `.innerHTML` |
   | A script in `<head>` that reaches for elements before they exist (getElementById gives null) | Add `defer`, or move the `<script>` to the end of `<body>` |
 
   Forms and PHP are checked against each other (the PHP file and the pages next to it):
@@ -76,9 +78,9 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
 
   | Problem | Quick fix |
   |---|---|
-  | A misspelled property: `colr`, `backround-color`, `widht` | Change to the right property |
+  | A misspelled property: `colr`, `backround-color`, `widht`, or a space instead of `-`: `background color`, `font size` | Change to the right property |
   | A missing `;` before the next line, `=` instead of `:`, a missing `:` | Add `;` / change to `:` |
-  | A wrong value: `text-align: middle`, `display: flexbox`, `border: 1px solidd red`, `!importnat` | Change to `center`, `flex`, `solid`, `!important` |
+  | A wrong value: `text-align: middle`, `display: flexbox`, `border: 1px solidd red`, `text-decoration: underlined`, `!importnat` | Change to `center`, `flex`, `solid`, `underline`, `!important` |
   | A color that does not exist: `rede`, `#12345`, or a Polish name (`czerwony`, `niebieski`) | Change to `red`, `blue`… |
   | A number without a unit (`width: 100`), a space before the unit (`10 px`), a wrong unit (`100pz`) | Add `px`; remove the space; change to `px` |
   | `baner { … }` where the page has `id="baner"` / `class="baner"`, or a misspelled tag (`dvi`) | Change to `#baner` / `.baner` / `div` |
@@ -108,6 +110,11 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   |---|---|
   | A misspelled keyword: `SLECT`, `FORM`, `WHER`, `VAULES`, `INOT`, `ODRER` | Change to `SELECT`, `FROM`, `WHERE`… |
   | A table or column the `.sql` files do not have (`imei`, `u.nazwsko`) | Change to a similar name |
+  | `WHERE imie = Jan` (a word that is no column, compared with a text column) | Change to `'Jan'` |
+  | `WHERE a == 5` | Change to `=` |
+  | `ORDER imie`, `GROUP klasa` | Add `BY` |
+  | `LIKE 'A*'` (`*` is no wildcard in SQL) | Change to `'A%'` |
+  | A `,` before `)` or `FROM`: `wiek INT,` as the last column, `SELECT a, b, FROM` | Remove it |
   | `WHERE x = NULL` (never true) | Change to `IS NULL` / `IS NOT NULL` |
   | A missing `;` between two statements in a `.sql` file | Add `;` |
   | `VALUES (1, Jan)` (text without quotes) | Change to `'Jan'` |
@@ -201,7 +208,7 @@ Providers: **GEM-3.5-f**, **GQ** (API key needed), **COP** (uses your sign-in in
 | **Hybrid** (default) | the preferred provider | COP |
 | **Fallback** | COP, then GEM-3.5-f, then GQ | COP |
 
-In **Fallback** mode a provider that reports that its usage limit is reached (or has no key, or is not signed in) is skipped and the same request goes straight to the next one. A provider that hit its limit is tried last until the limit lifts. **Fallback Threshold** also moves a provider to the end once its reported usage passes that share of its limit; only GQ reports usage.
+In **Fallback** mode a provider that reports that its usage limit is reached (or has no key, or is not signed in) is skipped and the same request goes straight to the next one. A provider that hit its limit is tried last until the limit lifts. A provider that is overloaded or briefly down (HTTP 500/502/503/504, for example *This model is currently experiencing high demand*) is asked again by itself after 1.5 s and 4 s; if it still cannot answer, Fallback mode goes on to the next provider, and the other modes show the error with **Retry**. **Fallback Threshold** also moves a provider to the end once its reported usage passes that share of its limit; only GQ reports usage.
 
 Answers are streamed: the progress notification shows how long Workflow Enhancer has waited and, once the answer starts, how many characters arrived. Models that think before answering (such as GEM-3.5-f's flash models) can be silent for a minute or more, so a request is given up only when nothing arrives for 3 minutes before the answer starts, or for 60 s in the middle of it. Cancel stops it at any time.
 
@@ -213,7 +220,7 @@ Paste a key into its field in Settings (**GEM-3-5-f API Key**, **GQ API Key**, *
 - is kept separately per provider, so switching providers needs no re-entering;
 - is verified right after saving.
 
-Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored key. **Workflow Optimizer: Select Model** (Command Palette) picks another model of a provider, for example when one is retired. Settings of earlier versions (provider, endpoint, model, a plain-text key) are moved to the new ones on startup.
+Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored key. **Workflow Optimizer: Select Model** (Command Palette) picks another model of a provider, for example when one is retired. Settings of earlier versions (provider, endpoint, model, a plain-text key) are moved to the new ones on startup. Google keys are recognised in both formats (`AIza…` and the newer `AQ.…`), so a key pasted into the wrong provider's field is pointed out.
 
 ## Settings
 
@@ -240,4 +247,4 @@ The extension sets `html.autoClosingTags` to `false` by default to avoid duplica
 
 ## Testing
 
-`npm run test:e2e` runs the end-to-end suite inside the installed VS Code (throwaway profile and workspace, other extensions disabled, providers faked by a local server). Set `VSCODE_EXE` to use another VS Code build, `WFO_E2E_EXTENSION` to test an extracted `.vsix`, and `WFO_E2E_ONLY` to run only tests whose name contains that text.
+`npm run test:e2e` runs the end-to-end suite inside the installed VS Code (throwaway profile and workspace, other extensions disabled, providers faked by a local server). It includes three small projects full of typical beginner mistakes (`test/e2e/silly/round1–3`): every HTML, CSS, JavaScript, PHP and SQL file in them is fixed with one *fix all* and must then match `expected/`. Set `VSCODE_EXE` to use another VS Code build, `WFO_E2E_EXTENSION` to test an extracted `.vsix`, and `WFO_E2E_ONLY` to run only tests whose name contains that text.

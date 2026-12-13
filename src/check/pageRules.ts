@@ -1,6 +1,6 @@
 import * as path from 'path';
 import { attrOf, maskPhp, phpCode } from '../sync/htmlParse';
-import { checkScript, definedFunctions, handlerCall, touchesDomAtLoad } from './jsRules';
+import { checkScript, definedFunctions, editDistance, handlerCall, touchesDomAtLoad } from './jsRules';
 
 /** One text replacement, in offsets of the checked text; `snippet` text uses $1 / ${1:…} placeholders. */
 export interface TextChange {
@@ -118,6 +118,37 @@ const lineOf = (text: string, offset: number): number => text.slice(0, offset).s
 
 export const lineStart = (text: string, offset: number): number => text.lastIndexOf('\n', offset - 1) + 1;
 
+/** Removes text at start-end; when nothing else is on its line, the whole line goes (no blank line is left). */
+export function removeTag(text: string, start: number, end: number): TextChange {
+  const ls = lineStart(text, start);
+  const nl = text.indexOf('\n', end);
+  const le = nl === -1 ? text.length : nl + 1;
+  const alone = text.slice(ls, start).trim() === '' && text.slice(end, nl === -1 ? text.length : nl).trim() === '';
+  return alone && (ls > 0 || nl !== -1) ? { start: ls, end: le, text: '' } : { start, end, text: '' };
+}
+
+/**
+ * The problems of several rule sets as one list: by position, without repeats, and without "not closed" / "no
+ * opening tag" for a misspelled tag (its rename comes first; the structure is checked again after it).
+ */
+export function combineProblems(...lists: PageProblem[][]): PageProblem[] {
+  const all = lists.flat();
+  const renamed = new Set(all.filter(p => p.code === 'html-tag').map(p => p.start));
+  // </sectoin> becomes </section>: then <section> is closed after all.
+  const closedByRename = new Set(all.flatMap(p => (p.code === 'html-tag' ? p.fixes.slice(0, 1).map(f => /^Change to <\/([\w-]+)>$/.exec(f.title)?.[1]) : [])).filter(Boolean));
+  const seen = new Set<string>();
+  return all
+    .filter(p => !((p.code === 'unclosed' || p.code === 'stray-end') && renamed.has(p.start)))
+    .filter(p => !(p.code === 'unclosed' && closedByRename.has(/^<([\w-]+)>/.exec(p.message)?.[1])))
+    .sort((a, b) => a.start - b.start)
+    .filter(p => {
+      const key = `${p.start}:${p.end}:${p.message}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
 export const indentAt = (text: string, offset: number): string => /^[ \t]*/.exec(text.slice(lineStart(text, offset)))![0];
 
 export const escapeSnippet = (s: string): string => s.replace(/[$}\\]/g, '\\$&');
@@ -130,7 +161,9 @@ export function fileRefs(text: string): FileRef[] {
     if (t.closing) continue;
     let kind: RefKind | undefined;
     let attr = 'src';
-    if (t.name === 'link' && /\bstylesheet\b/i.test(attrOf(t.attrs, 'rel') ?? '')) {
+    const rel = attrOf(t.attrs, 'rel');
+    // <link href="styl.css"> without rel is still the page's stylesheet (the check asks to add rel).
+    if (t.name === 'link' && (/\bstylesheet\b/i.test(rel ?? '') || (rel === undefined && /\.css(?:[?#]|$)/i.test(attrOf(t.attrs, 'href') ?? '')))) {
       kind = 'stylesheet';
       attr = 'href';
     } else if (t.name === 'script') {
@@ -480,10 +513,18 @@ function tagBalance(tags: Tag[], text: string, ctx: PageContext): PageProblem[] 
     if (i < 0) {
       if (VOID.has(t.name)) continue; // </br> and the like: browsers ignore them
       const [ns, ne] = nameRange(t);
-      problems.push({
-        code: 'stray-end', start: ns, end: ne, severity: 'error', message: `</${t.name}> has no matching opening tag.`,
-        fixes: [{ title: `Remove </${t.name}>`, preferred: true, changes: [{ start: t.start, end: t.end, text: '' }] }],
-      });
+      const remove: FixPlan = { title: `Remove </${t.name}>`, preferred: true, changes: [removeTag(text, t.start, t.end)] };
+      // <h1>Title</h2>, <ul> … </ol>, <td>1</th>: the end tag of the open element, one character off.
+      const top = stack[stack.length - 1];
+      if (top && top.name.length >= 2 && t.name.length >= 2 && editDistance(top.name, t.name) <= 1) {
+        stack.pop();
+        problems.push({
+          code: 'stray-end', start: ns, end: ne, severity: 'error', message: `</${t.name}> does not match <${top.name}>: it should be </${top.name}>.`,
+          fixes: [{ title: `Change to </${top.name}>`, preferred: true, changes: [{ start: ns, end: ne, text: top.name }] }, { ...remove, preferred: false }],
+        });
+        continue;
+      }
+      problems.push({ code: 'stray-end', start: ns, end: ne, severity: 'error', message: `</${t.name}> has no matching opening tag.`, fixes: [remove] });
       continue;
     }
     for (const open of stack.splice(i).slice(1).reverse()) {
