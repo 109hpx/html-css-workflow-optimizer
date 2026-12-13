@@ -38,6 +38,7 @@ export interface Settings {
   contextLimit: number;
   enableJsTemplates: boolean;
   enablePageCheck: boolean;
+  enablePhpSqlTemplates: boolean;
 }
 
 const explicitValue = <T>(c: vscode.WorkspaceConfiguration, key: string): T | undefined => {
@@ -69,6 +70,7 @@ export function settings(scope?: vscode.ConfigurationScope): Settings {
     contextLimit: Math.max(2000, c.get<number>('contextLimit', 20000)),
     enableJsTemplates: c.get<boolean>('enableJsTemplates', true),
     enablePageCheck: c.get<boolean>('enablePageCheck', true),
+    enablePhpSqlTemplates: c.get<boolean>('enablePhpSqlTemplates', true),
   };
 }
 

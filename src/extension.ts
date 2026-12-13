@@ -11,6 +11,8 @@ import { errorMessage, isEnabled, isMarkupLanguage, isPageFile } from './config'
 import { PageCheck } from './check/pageCheck';
 import { ExamMode } from './exam/examMode';
 import { generateHtmlCommand, generateListCommand, generatePageLayoutCommand, generateTableCommand } from './html/generators';
+import { JsCompletionProvider } from './js/jsCompletions';
+import { SqlCompletionProvider } from './sql/sqlCompletions';
 import { StatementTemplates } from './js/statementTemplates';
 import { PhpSetup } from './phpSetup';
 import { migrateSettings } from './migrate';
@@ -23,6 +25,7 @@ import { computeScaffoldEdits, generateDomHandlersCommand } from './sync/domScaf
 
 export function activate(context: vscode.ExtensionContext): void {
   const log = vscode.window.createOutputChannel('HTML & CSS Workflow Optimizer', { log: true });
+  const sqlCompletions = new SqlCompletionProvider();
   const cssSync = new CssSync(log);
 
   context.subscriptions.push(
@@ -42,6 +45,13 @@ export function activate(context: vscode.ExtensionContext): void {
     disposeAttachments(),
     vscode.languages.registerCompletionItemProvider([{ language: 'html' }, { language: 'php' }], new HtmlCompletionProvider(), '@', '<'),
     vscode.languages.registerCompletionItemProvider({ language: 'css' }, new CssCompletionProvider(), '#'),
+    vscode.languages.registerCompletionItemProvider(
+      [{ language: 'javascript' }, { language: 'html' }, { language: 'php' }],
+      new JsCompletionProvider(),
+      "'", '"', '`', '#', '.',
+    ),
+    sqlCompletions,
+    vscode.languages.registerCompletionItemProvider([{ language: 'sql' }, { language: 'php' }], sqlCompletions, '.', ' '),
     vscode.languages.registerInlineCompletionItemProvider(
       [{ language: 'html' }, { language: 'php' }, { language: 'css' }, { language: 'javascript' }],
       new InlineHelper(),

@@ -192,8 +192,8 @@ export class ExamMode implements vscode.Disposable {
     const lines = [
       ...(time ? [time] : []),
       reports.length
-        ? `Pages checked: ${reports.length}. Problems left: ${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}.`
-        : 'No HTML or PHP pages were found in the open folder.',
+        ? `Files checked: ${reports.length}. Problems left: ${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}.`
+        : 'No HTML, PHP or JavaScript files were found in the open folder.',
       ...withProblems.map(r => `• ${name(r.uri)}: ${r.errors} error${r.errors === 1 ? '' : 's'}, ${r.warnings} warning${r.warnings === 1 ? '' : 's'}`),
       ...(reports.length && !withProblems.length ? ['Every page passes the page check.'] : []),
     ];

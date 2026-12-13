@@ -1,5 +1,6 @@
 import * as path from 'path';
 import { attrOf, maskPhp, phpCode } from '../sync/htmlParse';
+import { checkScript, definedFunctions, handlerCall, touchesDomAtLoad } from './jsRules';
 
 /** One text replacement, in offsets of the checked text; `snippet` text uses $1 / ${1:…} placeholders. */
 export interface TextChange {
@@ -13,8 +14,11 @@ export interface FixPlan {
   title: string;
   preferred?: boolean;
   changes?: TextChange[];
-  /** Absolute path of a file to create (empty). */
+  /** Absolute path of a file to create (empty unless `fileContent` is given); it is opened afterwards. */
   createFile?: string;
+  fileContent?: string;
+  /** Snippet to add at the end of another file, which is then shown with the cursor in it. */
+  appendToFile?: { path: string; snippet: string };
 }
 
 export interface PageProblem {
@@ -38,6 +42,8 @@ export interface FileRef {
 
 export interface PageContext {
   languageId: string;
+  /** Absolute path of the checked file, when it is on disk. */
+  file?: string;
   eol: string;
   indentUnit: string;
   /** Absolute path a local reference points to; undefined for remote, data or dynamic ones. */
@@ -45,6 +51,14 @@ export interface PageContext {
   exists(absPath: string): boolean;
   /** File names in a folder, for "Change to …" suggestions. */
   siblings(absDir: string): string[];
+  /** Text of a local file (an open editor's text first); undefined when it cannot be read. */
+  readFile?(absPath: string): string | undefined;
+}
+
+/** What a page offers its scripts: ids (with the tag of each element) and classes; undefined when PHP may add more. */
+export interface PageNames {
+  ids?: Map<string, string>;
+  classes?: Set<string>;
 }
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
@@ -67,7 +81,7 @@ export function markupView(text: string): string {
     .replace(RAW_TEXT, (_m, open: string, _name: string, body: string, close: string) => open + blank(body) + close);
 }
 
-interface Tag {
+export interface Tag {
   closing: boolean;
   name: string;
   attrs: string;
@@ -76,7 +90,7 @@ interface Tag {
   end: number;
 }
 
-function parseTags(view: string): Tag[] {
+export function parseTags(view: string): Tag[] {
   const tags: Tag[] = [];
   for (const m of view.matchAll(TAG)) {
     tags.push({ closing: m[1] === '/', name: m[2].toLowerCase(), attrs: m[3], selfClosing: m[4] === '/', start: m.index!, end: m.index! + m[0].length });
@@ -84,13 +98,13 @@ function parseTags(view: string): Tag[] {
   return tags;
 }
 
-const nameRange = (t: Tag): [number, number] => {
+export const nameRange = (t: Tag): [number, number] => {
   const start = t.start + (t.closing ? 2 : 1);
   return [start, start + t.name.length];
 };
 
 /** Offsets of an attribute's value inside a tag (quoted or not). */
-function attrValue(view: string, t: Tag, attr: string): { value: string; start: number; end: number } | undefined {
+export function attrValue(view: string, t: Tag, attr: string): { value: string; start: number; end: number } | undefined {
   const re = new RegExp(`(?<![\\w:-])${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i');
   const m = re.exec(view.slice(t.start, t.end));
   if (!m) return undefined;
@@ -102,11 +116,11 @@ function attrValue(view: string, t: Tag, attr: string): { value: string; start: 
 
 const lineOf = (text: string, offset: number): number => text.slice(0, offset).split('\n').length;
 
-const lineStart = (text: string, offset: number): number => text.lastIndexOf('\n', offset - 1) + 1;
+export const lineStart = (text: string, offset: number): number => text.lastIndexOf('\n', offset - 1) + 1;
 
-const indentAt = (text: string, offset: number): string => /^[ \t]*/.exec(text.slice(lineStart(text, offset)))![0];
+export const indentAt = (text: string, offset: number): string => /^[ \t]*/.exec(text.slice(lineStart(text, offset)))![0];
 
-const escapeSnippet = (s: string): string => s.replace(/[$}\\]/g, '\\$&');
+export const escapeSnippet = (s: string): string => s.replace(/[$}\\]/g, '\\$&');
 
 /** Local stylesheets, scripts and images the page uses. */
 export function fileRefs(text: string): FileRef[] {
@@ -171,10 +185,168 @@ export function similarNames(missing: string, names: string[], kind: RefKind): s
 }
 
 /** Pages whose tags can be matched: HTML, and PHP pages that neither include parts nor print tags from PHP. */
-function balanceCheckable(text: string, languageId: string): boolean {
+export function balanceCheckable(text: string, languageId: string): boolean {
   if (languageId !== 'php') return true;
   const code = phpCode(text);
   return !/\b(?:include|require)(?:_once)?\b/i.test(code) && !/<\/?[a-zA-Z]/.test(code);
+}
+
+/** Ids and classes of a page; unknown (undefined) when PHP prints or includes markup or writes them. */
+export function pageNames(text: string, languageId: string): PageNames {
+  if (!balanceCheckable(text, languageId)) return {};
+  const view = markupView(text);
+  const ids = new Map<string, string>();
+  const classes = new Set<string>();
+  let dynamic = false;
+  for (const t of parseTags(view)) {
+    if (t.closing) continue;
+    const id = attrValue(view, t, 'id');
+    if (id) {
+      if (text.slice(id.start, id.end) !== id.value) dynamic = true;
+      else if (id.value.trim()) ids.set(id.value.trim(), t.name);
+    }
+    const cls = attrValue(view, t, 'class');
+    if (cls) {
+      if (text.slice(cls.start, cls.end) !== cls.value) dynamic = true;
+      else cls.value.split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
+    }
+  }
+  return dynamic ? {} : { ids, classes };
+}
+
+export interface InlineScript {
+  /** Offsets of the code between <script> and </script>. */
+  start: number;
+  end: number;
+  code: string;
+  /** Offset of "<script" and of the end of "</script>". */
+  tagStart: number;
+  closeStart: number;
+}
+
+const JS_TYPE = /^(?:|text\/javascript|application\/javascript|module)$/i;
+
+/** <script> blocks with code (no src) of a page; scripts mixed with PHP are left out. */
+export function inlineScripts(text: string): InlineScript[] {
+  const out: InlineScript[] = [];
+  const view = maskPhp(text).replace(/<!--[\s\S]*?-->/g, blank);
+  for (const m of view.matchAll(RAW_TEXT)) {
+    if (m[2].toLowerCase() !== 'script') continue;
+    const attrs = m[1];
+    if (attrOf(attrs, 'src') !== undefined || !JS_TYPE.test((attrOf(attrs, 'type') ?? '').trim())) continue;
+    const start = m.index! + m[1].length;
+    const code = text.slice(start, start + m[3].length);
+    if (code.includes('<?')) continue;
+    out.push({ start, end: start + code.length, code, tagStart: m.index!, closeStart: start + code.length });
+  }
+  return out;
+}
+
+/** Problems of the page's scripts: inline code, on…="…" handlers, and scripts that run before the elements exist. */
+function scriptProblems(text: string, view: string, tags: Tag[], ctx: PageContext): PageProblem[] {
+  const problems: PageProblem[] = [];
+  const names = pageNames(text, ctx.languageId);
+  const inline = inlineScripts(text);
+  for (const s of inline) problems.push(...checkScript(s.code, s.start, { ...names, pageName: 'this page' }));
+
+  // Functions the page can call: its inline scripts and the local files it loads.
+  const functions = new Set<string>();
+  inline.forEach(s => definedFunctions(s.code).forEach(f => functions.add(f)));
+  let allKnown = balanceCheckable(text, ctx.languageId);
+  let linkedFile: string | undefined;
+  const body = tags.find(t => !t.closing && t.name === 'body');
+  const bodyEnd = [...tags].reverse().find(t => t.closing && t.name === 'body');
+  for (const t of tags) {
+    if (t.closing || t.name !== 'script') continue;
+    const src = attrValue(view, t, 'src');
+    if (!src) continue;
+    const abs = ctx.resolve(src.value);
+    const code = abs && ctx.exists(abs) ? ctx.readFile?.(abs) : undefined;
+    if (code === undefined) {
+      allKnown = false;
+      continue;
+    }
+    linkedFile = abs;
+    definedFunctions(code).forEach(f => functions.add(f));
+    // A script in <head> without defer that reaches for elements finds none: they are not parsed yet.
+    const inHead = body ? t.start < body.start : false;
+    if (inHead && !/\b(?:defer|async)\b/i.test(t.attrs) && !/type\s*=\s*["']?module/i.test(t.attrs) && touchesDomAtLoad(code)) {
+      const [ns, ne] = nameRange(t);
+      const after = /["']/.test(text[src.end] ?? '') ? src.end + 1 : src.end;
+      problems.push({
+        code: 'script-too-early', start: ns, end: ne, severity: 'warning',
+        message: `"${src.value}" runs in <head> before the page's elements exist, and it reaches for them right away: getElementById gives null.`,
+        fixes: [{ title: 'Add defer (run it after the page is read)', preferred: true, changes: [{ start: after, end: after, text: ' defer' }] }],
+      });
+    }
+  }
+  for (const s of inline) {
+    const inHead = body ? s.tagStart < body.start : false;
+    if (!inHead || !bodyEnd || !touchesDomAtLoad(s.code)) continue;
+    const closeEnd = text.indexOf('>', s.closeStart) + 1;
+    const from = lineStart(text, s.tagStart);
+    const lineEnd = text.indexOf('\n', closeEnd);
+    const onlyOnLines = !text.slice(from, s.tagStart).trim() && !text.slice(closeEnd, lineEnd < 0 ? text.length : lineEnd).trim();
+    const cutStart = onlyOnLines ? from : s.tagStart;
+    const cutEnd = onlyOnLines ? (lineEnd < 0 ? text.length : lineEnd + 1) : closeEnd;
+    const block = text.slice(s.tagStart, closeEnd);
+    const at = lineStart(text, bodyEnd.start);
+    const indent = indentAt(text, bodyEnd.start) + ctx.indentUnit;
+    const oldIndent = indentAt(text, s.tagStart);
+    const moved = block.split(/\r?\n/).map((l, i) => (i && l.startsWith(oldIndent) ? indent + l.slice(oldIndent.length) : l)).join(ctx.eol);
+    problems.push({
+      code: 'script-too-early', start: s.tagStart + 1, end: s.tagStart + 7, severity: 'warning',
+      message: "This script runs in <head> before the page's elements exist, and it reaches for them right away: getElementById gives null.",
+      fixes: [{ title: 'Move this <script> to the end of <body>', preferred: true, changes: [{ start: cutStart, end: cutEnd, text: '' }, { start: at, end: at, text: indent + moved + ctx.eol }] }],
+    });
+  }
+
+  // onclick="oblicz()" needs a function oblicz; onclick="oblicz" only names it.
+  for (const t of tags) {
+    if (t.closing) continue;
+    for (const m of t.attrs.matchAll(/(?<![\w:-])(on[a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+      const value = m[2] ?? m[3];
+      const valueStart = t.start + 1 + t.name.length + m.index! + m[0].length - 1 - value.length;
+      if (text.slice(valueStart, valueStart + value.length) !== value) continue;
+      const bare = /^\s*([A-Za-z_$][\w$]*)\s*;?\s*$/.exec(value);
+      if (bare && functions.has(bare[1])) {
+        const end = valueStart + value.indexOf(bare[1]) + bare[1].length;
+        problems.push({
+          code: 'handler-no-call', start: valueStart, end: valueStart + value.length, severity: 'warning',
+          message: `${m[1]}="${bare[1]}" only names the function: add () to call it.`,
+          fixes: [{ title: `Change to "${bare[1]}()"`, preferred: true, changes: [{ start: end, end, text: '()' }] }],
+        });
+        continue;
+      }
+      const name = handlerCall(value);
+      if (!name || functions.has(name) || !allKnown) continue;
+      const args = /\(([^)]*)\)/.exec(value)?.[1].trim();
+      const params = args ? args.split(',').map((_a, i) => `\${${i + 1}:${['a', 'b', 'c', 'd'][i] ?? `p${i + 1}`}}`).join(', ') : '';
+      const fn = (indent: string, eol: string): string => `function ${name}(${params}) {${eol}${indent}${ctx.indentUnit}$0${eol}${indent}}`;
+      let fix: FixPlan;
+      const last = inline[inline.length - 1];
+      if (last) {
+        const at = lineStart(text, last.closeStart) === last.closeStart || !text.slice(lineStart(text, last.closeStart), last.closeStart).trim()
+          ? lineStart(text, last.closeStart) : last.closeStart;
+        const indent = indentAt(text, last.tagStart) + ctx.indentUnit;
+        fix = { title: `Create function ${name}() in this page's <script>`, preferred: true, changes: [{ start: at, end: at, text: `${escapeSnippet(ctx.eol + indent)}${fn(indent, ctx.eol)}${ctx.eol}`, snippet: true }] };
+      } else if (linkedFile) {
+        fix = { title: `Create function ${name}() in ${path.basename(linkedFile)}`, preferred: true, appendToFile: { path: linkedFile, snippet: fn('', '\n') + '\n' } };
+      } else {
+        const at = bodyEnd ? lineStart(text, bodyEnd.start) : text.length;
+        const indent = bodyEnd ? indentAt(text, bodyEnd.start) + ctx.indentUnit : '';
+        const e = ctx.eol;
+        fix = { title: `Create function ${name}() in a new <script>`, preferred: true, changes: [{ start: at, end: at, text: `${indent}<script>${e}${indent}${ctx.indentUnit}${fn(indent + ctx.indentUnit, e)}${e}${indent}</script>${e}`, snippet: true }] };
+      }
+      const nameStart = valueStart + value.indexOf(name);
+      problems.push({
+        code: 'handler-missing', start: nameStart, end: nameStart + name.length, severity: 'error',
+        message: `There is no function ${name} in this page's scripts${linkedFile ? ' or the files it loads' : ''}.`,
+        fixes: [fix],
+      });
+    }
+  }
+  return problems;
 }
 
 /** Every problem of the page, each with its quick fixes. */
@@ -276,6 +448,7 @@ export function checkPage(text: string, ctx: PageContext): PageProblem[] {
   }
 
   if (balanceCheckable(text, ctx.languageId)) problems.push(...tagBalance(tags, text, ctx));
+  problems.push(...scriptProblems(text, view, tags, ctx));
   return problems.sort((a, b) => a.start - b.start);
 }
 

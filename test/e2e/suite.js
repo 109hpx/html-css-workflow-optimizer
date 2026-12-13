@@ -486,6 +486,135 @@ test('Page check: duplicate id, misspelled image and letter case are fixed; PHP 
   await waitProblems(php, 'alt,missing-file', 'back with the setting on');
 });
 
+// ---------- JavaScript help ----------
+
+const labelsOf = list => list.items.map(i => (typeof i.label === 'string' ? i.label : i.label.label));
+
+test('JS check: a .js file is checked against the page that loads it; fixes and "Create function" land in the file', async () => {
+  fs.mkdirSync(path.join(ws, 'js1'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'js1', 'index.html'), '<!DOCTYPE html>\n<html lang="pl">\n<head>\n    <meta charset="UTF-8">\n    <title>T</title>\n</head>\n<body>\n    <input id="liczba1">\n    <input id="liczba2">\n    <button onclick="oblicz()">Oblicz</button>\n    <p id="wynik"></p>\n    <script src="skrypt.js"></script>\n</body>\n</html>\n');
+  const js = await open('js1/skrypt.js', "let a = document.getElementById('liczba1').value + document.getElementById('liczba2').value;\ndocument.getElementByID('wynk').innerHtml = a;\n");
+  await waitProblems(js, 'js-missing-id,js-name,js-name,js-text-sum', 'JS problems');
+  await runFix(js, 'js-missing-id', 'Change to "wynik"');
+  await waitProblems(js, 'js-name,js-name,js-text-sum', 'after the id');
+  await runFix(js, 'js-name', 'Change to "getElementById"');
+  await waitProblems(js, 'js-name,js-text-sum', 'after getElementById');
+  await runFix(js, 'js-name', 'Change to "innerHTML"');
+  await runFix(js, 'js-text-sum', 'Wrap both in Number(…)');
+  await waitProblems(js, '', 'no JS problems left');
+  assert.strictEqual(js.document.getText(), "let a = Number(document.getElementById('liczba1').value) + Number(document.getElementById('liczba2').value);\ndocument.getElementById('wynik').innerHTML = a;\n");
+  await js.document.save();
+
+  const page = await open('js1/index.html', read('js1/index.html'));
+  await waitProblems(page, 'handler-missing', 'onclick without a function');
+  await runFix(page, 'handler-missing', 'Create function oblicz() in skrypt.js');
+  await waitFor(() => vscode.window.activeTextEditor.document.fileName.endsWith('skrypt.js') && js.document.getText().includes('function oblicz()'), 'function added to skrypt.js');
+  await typeChars('pokaz();');
+  await expectText(js, "let a = Number(document.getElementById('liczba1').value) + Number(document.getElementById('liczba2').value);\ndocument.getElementById('wynik').innerHTML = a;\n\nfunction oblicz() {\n    pokaz();\n}\n", 'function body typed');
+  await waitProblems(page, '', 'page sees the new function');
+});
+
+test('JS check in a page: <script> in <head> moved to the end of <body>; onclick="pokaz" gets ()', async () => {
+  const ed = await open('js-head.html', '<!DOCTYPE html>\n<html lang="pl">\n<head>\n    <meta charset="UTF-8">\n    <title>T</title>\n    <script>\n        function pokaz() {}\n        document.getElementById(\'wynik\').innerHTML = 1;\n    </script>\n</head>\n<body>\n    <button onclick="pokaz">x</button>\n    <p id="wynik"></p>\n</body>\n</html>\n');
+  await waitProblems(ed, 'handler-no-call,script-too-early', 'page problems');
+  await runFix(ed, 'handler-no-call', 'Change to "pokaz()"');
+  await waitProblems(ed, 'script-too-early', 'after ()');
+  await runFix(ed, 'script-too-early', 'Move this <script> to the end of <body>');
+  await waitProblems(ed, '', 'no problems left');
+  assert.strictEqual(ed.document.getText(), '<!DOCTYPE html>\n<html lang="pl">\n<head>\n    <meta charset="UTF-8">\n    <title>T</title>\n</head>\n<body>\n    <button onclick="pokaz()">x</button>\n    <p id="wynik"></p>\n    <script>\n        function pokaz() {}\n        document.getElementById(\'wynik\').innerHTML = 1;\n    </script>\n</body>\n</html>\n');
+});
+
+test('JS suggestions: page ids in getElementById(\'…\'), classes after querySelector(\'., functions in onclick="…", exam snippets', async () => {
+  const ed = await open('js-suggest.html', '<body>\n    <div id="wynik" class="kafelek"></div>\n    <input id="imie">\n    <button onclick=""></button>\n    <script>\n        function oblicz() {}\n        \n    </script>\n</body>\n');
+  const at = async (line, ch, trigger) => labelsOf(await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', ed.document.uri, new vscode.Position(line, ch), trigger));
+  assert.ok((await at(3, 21, '"')).includes('oblicz()'), 'functions in onclick');
+  await ed.edit(b => b.insert(new vscode.Position(6, 8), "let w = document.querySelector('."));
+  const classes = await at(6, ed.document.lineAt(6).text.length, '.');
+  assert.ok(classes.includes('kafelek') && !classes.includes('wynik') && !classes.includes('#wynik'), `items: ${classes.slice(0, 10)}`);
+  await ed.edit(b => b.delete(new vscode.Range(6, 8, 6, ed.document.lineAt(6).text.length)));
+  const snippets = await at(6, 8);
+  for (const s of ['getById', 'numberFromInput', 'onClick', 'randomInt', 'addElement']) assert.ok(snippets.includes(s), `snippet ${s}`);
+  // Typed for real: the page's ids come up inside the quotes and Enter takes one.
+  await ed.edit(b => b.insert(new vscode.Position(6, 8), 'document.getElementById('));
+  place(ed, 6, ed.document.lineAt(6).text.length);
+  await acceptSuggestionAfter(() => typeText("'"));
+  await waitFor(() => /getElementById\('(imie|wynik)'?\)?/.test(ed.document.lineAt(6).text), 'an id inserted')
+    .catch(() => { throw new Error(`line is ${JSON.stringify(ed.document.lineAt(6).text)}`); });
+});
+
+test('JS: "switch(" alone on a line inserts switch with case and default', async () => {
+  const ed = await open('tpl-switch.js', '');
+  await typeChars('switch(');
+  await waitFor(() => ed.document.getText().includes('default:'), 'switch template');
+  await typeChars('ocena');
+  await nextField();
+  await typeChars('5');
+  await nextField();
+  await typeChars('alert(1);');
+  await expectText(ed, 'switch (ocena) {\n    case 5:\n        alert(1);\n        break;\n    default:\n        break;\n}', 'switch filled in');
+});
+
+// ---------- Forms, PHP and SQL ----------
+
+test('Form check: "Create zapisz.php" writes a file that reads the fields; Add name; method follows what PHP reads', async () => {
+  fs.mkdirSync(path.join(ws, 'form1'), { recursive: true });
+  const page = await open('form1/index.html', '<!DOCTYPE html>\n<html lang="pl">\n<head>\n    <meta charset="UTF-8">\n    <title>T</title>\n</head>\n<body>\n    <form action="zapisz.php">\n        <input type="text" name="imie">\n        <input type="email" id="email">\n        <input type="submit" value="Wyślij">\n    </form>\n</body>\n</html>\n');
+  await waitProblems(page, 'field-no-name,form-action-missing', 'form problems');
+  await runFix(page, 'form-action-missing', 'Create "zapisz.php" that reads the form\'s fields');
+  const php = path.join(ws, 'form1', 'zapisz.php');
+  await waitFor(() => fs.existsSync(php) && vscode.window.activeTextEditor.document.fileName.endsWith('zapisz.php'), 'zapisz.php created and shown');
+  const phpEd = vscode.window.activeTextEditor;
+  await waitFor(() => phpEd.document.getText() === "<?php\n$imie = $_GET['imie'];\n\n?>\n", 'skeleton text')
+    .catch(() => { throw new Error('skeleton is ' + JSON.stringify(phpEd.document.getText())); });
+  await vscode.window.showTextDocument(page.document);
+  await waitProblems(page, 'field-no-name', 'only the unnamed field left');
+  await runFix(page, 'field-no-name', 'Add name');
+  await vscode.commands.executeCommand('leaveSnippet');
+  await waitProblems(page, '', 'no form problems');
+  assert.ok(page.document.getText().includes('<input type="email" id="email" name="email">'));
+  // The PHP file now reads $_POST and a misspelled key: the page is told to send with POST, PHP gets the right key.
+  const phpEdit = new vscode.WorkspaceEdit();
+  phpEdit.replace(phpEd.document.uri, new vscode.Range(0, 0, phpEd.document.lineCount, 0), "<?php\n$imie = $_POST['imie'];\n$mail = $_POST['e-mail'];\n?>\n");
+  await vscode.workspace.applyEdit(phpEdit);
+  await waitProblems(page, 'form-method', 'page: method');
+  await waitProblems(phpEd, 'form-field-missing,form-method', 'PHP: key and method');
+  await runFix(phpEd, 'form-field-missing', 'Change to "email"');
+  await runFix(page, 'form-method', 'Add method="post"');
+  await waitProblems(page, '', 'page fixed');
+  await waitProblems(phpEd, '', 'PHP fixed');
+  assert.ok(page.document.getText().includes('<form action="zapisz.php" method="post">'));
+});
+
+test('mysqli check: a query never sent and a connection never closed are fixed', async () => {
+  const ed = await open('mysqli-check.php', '<?php\n$conn = mysqli_connect(\'localhost\', \'root\', \'\', \'sklep\');\n$sql = "SELECT * FROM produkty";\n?>\n');
+  await waitProblems(ed, 'mysqli-close,sql-not-sent', 'mysqli problems');
+  await runFix(ed, 'sql-not-sent', 'Add $wynik = mysqli_query($conn, $sql);');
+  await waitProblems(ed, 'mysqli-close', 'after mysqli_query');
+  await runFix(ed, 'mysqli-close', 'Add mysqli_close($conn); at the end');
+  await waitProblems(ed, '', 'no mysqli problems');
+  assert.strictEqual(ed.document.getText(), '<?php\n$conn = mysqli_connect(\'localhost\', \'root\', \'\', \'sklep\');\n$sql = "SELECT * FROM produkty";\n$wynik = mysqli_query($conn, $sql);\nmysqli_close($conn);\n?>\n');
+});
+
+test('SQL help: tables and columns of the .sql file in PHP strings, SQL templates, the mysqli template', async () => {
+  fs.mkdirSync(path.join(ws, 'sql1'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'sql1', 'baza.sql'), 'CREATE TABLE klienci (\n  id int NOT NULL,\n  imie varchar(50),\n  PRIMARY KEY (id)\n);\n');
+  const ed = await open('sql1/lista.php', '<?php\n$sql = "SELECT * FROM ";\n$q = "SELECT  FROM klienci";\n\n?>\n');
+  const at = async (line, ch, trigger) => labelsOf(await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', ed.document.uri, new vscode.Position(line, ch), trigger));
+  await waitFor(async () => (await at(1, 22)).includes('klienci'), 'table after FROM', 8000);
+  const columns = await at(2, 13);
+  assert.ok(columns.includes('imie') && columns.includes('id') && !columns.includes('klienci'), 'columns: ' + columns.slice(0, 10));
+  const php = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', ed.document.uri, new vscode.Position(3, 0));
+  const mysqli = php.items.find(i => (typeof i.label === 'string' ? i.label : i.label.label) === 'mysqli' && i.kind === vscode.CompletionItemKind.Snippet);
+  assert.ok(mysqli, 'mysqli template');
+  place(ed, 3, 0);
+  await ed.insertSnippet(mysqli.insertText);
+  await waitFor(() => ed.document.getText().includes("$conn = mysqli_connect('localhost', 'root', '', 'database');\n$sql = \"SELECT * FROM table\";\n$wynik = mysqli_query($conn, $sql);"), 'mysqli template text')
+    .catch(() => { throw new Error('text is ' + JSON.stringify(ed.document.getText())); });
+  const sqlEd = await open('sql1/zapytania.sql', '\n');
+  const tpl = labelsOf(await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', sqlEd.document.uri, new vscode.Position(0, 0)));
+  for (const l of ['SELECT', 'SELECT JOIN', 'INSERT INTO', 'CREATE TABLE', 'GRANT']) assert.ok(tpl.includes(l), 'SQL template ' + l);
+});
+
 // ---------- HTML generators (run on purpose only) ----------
 
 test('Generate Table: a 3x2 table with a header row at the cursor; Tab goes through the cells', async () => {

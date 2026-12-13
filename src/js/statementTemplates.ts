@@ -8,11 +8,12 @@ export const JS_TEMPLATES = {
   for: 'for (let i = 0; i < $1; i++) {\n\t$0\n}',
   while: 'while (i < 10) {\n\t$0\n\ti++;\n}',
   doWhile: 'do {\n\t$0\n\ti++;\n}\nwhile (i < 10);',
+  switch: 'switch ($1) {\n\tcase ${2:1}:\n\t\t$0\n\t\tbreak;\n\tdefault:\n\t\tbreak;\n}',
 } as const;
 
 const JS_LANGUAGES = new Set(['javascript', 'javascriptreact', 'typescript', 'typescriptreact']);
 // Keyword typed alone on its line, just before "(": the "else if" forms keep their prefix.
-const BEFORE_PAREN = /^(\s*(?:\}?\s*else\s+)?)(if)\s*$|^(\s*)(for|while)\s*$|^(\s*)(do\s*while)\s*$/;
+const BEFORE_PAREN = /^(\s*(?:\}?\s*else\s+)?)(if)\s*$|^(\s*)(for|while|switch)\s*$|^(\s*)(do\s*while)\s*$/;
 const DO_WHILE_TYPED = /^(\s*)do\s*while$/;
 const MAX_SCAN_LINES = 500;
 
@@ -23,7 +24,7 @@ export function templateBeforeParen(before: string): { name: TemplateName; start
   const m = BEFORE_PAREN.exec(before);
   if (!m) return undefined;
   if (m[2]) return { name: 'if', start: m[1].length };
-  if (m[4]) return { name: m[4] as 'for' | 'while', start: m[3].length };
+  if (m[4]) return { name: m[4] as 'for' | 'while' | 'switch', start: m[3].length };
   return { name: 'doWhile', start: m[5].length };
 }
 
@@ -46,7 +47,7 @@ function previousCodeLine(doc: vscode.TextDocument, line: number): number | unde
 }
 
 /** JavaScript files, and <script> blocks of HTML and PHP pages (outside PHP code). */
-function isJavaScriptAt(doc: vscode.TextDocument, pos: vscode.Position): boolean {
+export function isJavaScriptAt(doc: vscode.TextDocument, pos: vscode.Position): boolean {
   if (JS_LANGUAGES.has(doc.languageId)) return true;
   if (!isMarkupLanguage(doc.languageId)) return false;
   let before = doc.getText(new vscode.Range(new vscode.Position(0, 0), pos));
@@ -60,7 +61,7 @@ function isJavaScriptAt(doc: vscode.TextDocument, pos: vscode.Position): boolean
 }
 
 /**
- * Typing "if(", "for(" or "while(" alone on a line, or "do while", replaces it with a statement template.
+ * Typing "if(", "for(", "while(" or "switch(" alone on a line, or "do while", replaces it with a statement template.
  * VS Code may have auto-closed the bracket ("()"); the rest of the line must be empty.
  */
 export class StatementTemplates implements vscode.Disposable {

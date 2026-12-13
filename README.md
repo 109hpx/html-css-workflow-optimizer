@@ -13,8 +13,15 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   | `for(` | `for (let i = 0; i < #; i++) { # }` |
   | `while(` | `while (i < 10) { # i++; }` |
   | `do while` | `do { # i++; } while (i < 10);` |
+  | `switch(` | `switch (#) { case #: # break; default: break; }` |
 
-  Bodies use the editor's indentation. Nothing happens in comments or strings, after other code on the line, or for a `while(` that closes a `do { … }` block. Turn it off with `workflowOptimizer.enableJsTemplates`.
+  Bodies use the editor's indentation. Nothing happens in comments or strings, after other code on the line, or for a `while(` that closes a `do { … }` block.
+- **JavaScript suggestions** – in the suggestion list (`Ctrl+Space`), in `.js` files and `<script>` blocks:
+  - inside `getElementById('…')` the page's ids (with their tags), inside `querySelector('#…')` / `('.…')` and `getElementsByClassName('…')` its ids and classes – for a `.js` file, from the pages next to it that load it;
+  - in `onclick="…"` (and every `on…` attribute) the functions of the page's scripts;
+  - snippets for the usual exam tasks: `getById`, `numberFromInput`, `textFromInput`, `showResult`, `onClick`, `checkedValue`, `isChecked`, `setStyle`, `toggleClass`, `addElement`, `randomInt`, `promptNumber`, `roundTo2`, `forArray`, `forOf`, `arraySum`, `everySecond`, `afterDelay`, `onPageLoad`, `switchCase`. Those that start with `getElementById` open the list of ids right away.
+
+  Templates and suggestions are turned off with `workflowOptimizer.enableJsTemplates`.
 - **Page check** – HTML and PHP pages are checked as you type; problems appear underlined and in the Problems panel, and `Ctrl+.` (or the light bulb) offers a quick fix for each:
 
   | Problem | Quick fix |
@@ -26,7 +33,42 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   | A stylesheet, script or image that does not exist | Change to a file with a similar name, or create the missing CSS / JS file |
   | A file name whose letter case differs from the file (works on Windows, not on most servers) | Change to the real name |
 
-  Pages without `<html>` / `<head>` (parts for `include`) skip the structure checks; PHP values such as `src="<?= $file ?>"` and tags printed by PHP are not checked. Turn it off with `workflowOptimizer.enablePageCheck`.
+  JavaScript is checked too, in `.js` files (against the pages next to them that load them) and in `<script>` blocks:
+
+  | Problem | Quick fix |
+  |---|---|
+  | A DOM name with the wrong letter case or a typo: `getElementByID`, `innerHtml`, `lenght`, `Math.Random`, `parseint`, `.onClick`, `Document` | Change to the right name |
+  | `getElementById('x')` / `querySelector('#x')` with an id (or class) no element of the page has | Change to a similar id; `#` in getElementById and `.` in getElementsByClassName are removed, a missing `#` / `.` in querySelector is added |
+  | `onclick="oblicz()"` but no function `oblicz` in the page's scripts | Create the function (in the page's `<script>`, in the `.js` file it loads, or in a new `<script>`), with the cursor in its body |
+  | `onclick="oblicz"` (the function is named, not called) | Add `()` |
+  | `addEventListener('onclick', …)`, or `addEventListener('click', oblicz())` / `.onclick = oblicz()` | Change to `'click'`; remove the `()` |
+  | `if (a = 5)` | Change to `==` or `===` |
+  | `a.value + b.value` (gives `"23"`, not `5`) | Wrap both in `Number(…)` |
+  | `.innerHTML` of an `<input>`, `.value` of a `<div>` | Change to `.value` / `.innerHTML` |
+  | A script in `<head>` that reaches for elements before they exist (getElementById gives null) | Add `defer`, or move the `<script>` to the end of `<body>` |
+
+  Forms and PHP are checked against each other (the PHP file and the pages next to it):
+
+  | Problem | Quick fix |
+  |---|---|
+  | `<form action="zapisz.php">` and there is no `zapisz.php` | Change to a similar file, or create `zapisz.php` that already reads every field of the form (`$imie = $_POST['imie'];`) |
+  | A field without `name` in a form sent to PHP (its value is not sent) | Add `name="…"` (the id is suggested) |
+  | The PHP file reads `$_POST` but the form sends with GET (no `method` means GET), or the other way round | Add or change `method` in the form; in the PHP file, change `$_POST` to `$_GET` |
+  | `$_POST['imię']` but no form field has that name | Change to a similar field name |
+  | `mysqli_connect` without `mysqli_close` | Add `mysqli_close($conn);` at the end |
+  | `$sql = "SELECT …"` never sent to the database | Add `$wynik = mysqli_query($conn, $sql);` below it |
+  | `mysqli_query($sql, $conn)` or `mysqli_query($sql)` | Change to `mysqli_query($conn, $sql)` |
+  | `mysqli_fetch_assoc($sql)` (the SQL text instead of the result) | Change to the result of `mysqli_query` |
+
+
+
+  Pages without `<html>` / `<head>` (parts for `include`) skip the structure checks; PHP values such as `src="<?= $file ?>"` and tags printed by PHP are not checked, and ids are not checked when PHP may print more of them. Turn it off with `workflowOptimizer.enablePageCheck`.
+- **PHP and SQL help** – in the suggestion list (`Ctrl+Space`):
+  - in PHP code: `mysqli` (connect, query, rows in a `while` loop, close), `mysqliInsert`, `mysqliRow`, `postValue`, `issetPost`;
+  - in `.sql` files, and in PHP strings that hold SQL (`$sql = "…"`, `mysqli_query($conn, "…")`): statement templates (`SELECT`, `SELECT WHERE`, `SELECT ORDER BY`, `SELECT JOIN`, `SELECT COUNT GROUP BY`, `INSERT INTO`, `UPDATE`, `DELETE`, `CREATE TABLE`, `ALTER TABLE ADD`, `CREATE USER`, `GRANT`…);
+  - the tables and columns of the workspace's `.sql` files (`CREATE TABLE`, also phpMyAdmin exports): tables after `FROM`, `JOIN`, `INTO`, `UPDATE`; the columns of the tables the statement names after `SELECT`, `WHERE`, `SET`, `BY`, and after `table.`.
+
+  Turn it off with `workflowOptimizer.enablePhpSqlTemplates`.
 - **HTML generators** – only on purpose, never while typing: right-click in an HTML or PHP page → **Generate HTML…** (or the Command Palette):
   - **Table** – rows x columns, with or without a `<th>` header row; Tab moves from cell to cell.
   - **List** – `<ul>` or `<ol>` with a number of items.
@@ -136,8 +178,9 @@ Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored 
 | `workflowOptimizer.inlineTriggerMode` | `AUTO` | `AUTO` or `MANUAL` |
 | `workflowOptimizer.inlineDelayMs` | `700` | AUTO mode: delay before a line suggestion, in ms |
 | `workflowOptimizer.contextLimit` | `20000` | Characters of project files and attachments sent with a Workflow Enhancer request (min. 2000) |
-| `workflowOptimizer.enableJsTemplates` | `true` | JavaScript `if(` / `for(` / `while(` / `do while` templates |
-| `workflowOptimizer.enablePageCheck` | `true` | Page check with quick fixes in HTML and PHP pages |
+| `workflowOptimizer.enableJsTemplates` | `true` | JavaScript `if(` / `for(` / `while(` / `switch(` / `do while` templates, id / class / function suggestions and exam snippets |
+| `workflowOptimizer.enablePageCheck` | `true` | Page check with quick fixes in HTML and PHP pages, forms, PHP / mysqli and JavaScript |
+| `workflowOptimizer.enablePhpSqlTemplates` | `true` | mysqli templates, SQL templates, and table / column suggestions from `.sql` files |
 
 The extension sets `html.autoClosingTags` to `false` by default to avoid duplicate closing tags.
 
