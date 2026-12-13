@@ -615,6 +615,65 @@ test('SQL help: tables and columns of the .sql file in PHP strings, SQL template
   for (const l of ['SELECT', 'SELECT JOIN', 'INSERT INTO', 'CREATE TABLE', 'GRANT']) assert.ok(tpl.includes(l), 'SQL template ' + l);
 });
 
+// ---------- Ctrl+. in every language (v0.13.0) ----------
+const SKELETON = body => `<!DOCTYPE html>\n<html lang="pl">\n<head>\n    <meta charset="UTF-8">\n    <title>T</title>\n</head>\n<body>\n${body}</body>\n</html>\n`;
+/** What Ctrl+. offers at the start of the file (no problem there). */
+const fileActions = ed => vscode.commands.executeCommand('vscode.executeCodeActionProvider', ed.document.uri, new vscode.Range(0, 0, 0, 0));
+async function fixAllInFile(ed) {
+  const actions = await fileActions(ed);
+  const action = actions.find(a => a.title.startsWith('Workflow Optimizer: fix all'));
+  assert.ok(action, 'no "fix all" among: ' + actions.map(a => a.title).join(' | '));
+  await vscode.commands.executeCommand(action.command.command, ...(action.command.arguments ?? []));
+}
+
+test('CSS check: Ctrl+. "fix all" corrects a property, a missing ";", a unit and an id selector of the page', async () => {
+  fs.mkdirSync(path.join(ws, 'css2'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'css2', 'strona.html'), SKELETON('    <link rel="stylesheet" href="styl.css">\n    <div id="baner">x</div>\n'));
+  const ed = await open('css2/styl.css', 'baner {\n    colr: red\n    width: 100pz;\n}\n');
+  await waitProblems(ed, 'css-property,css-selector,css-semicolon,css-unit', 'CSS problems');
+  await runFix(ed, 'css-property', 'Change to "color"');
+  await waitProblems(ed, 'css-selector,css-semicolon,css-unit', 'after one quick fix');
+  await fixAllInFile(ed);
+  await expectText(ed, '#baner {\n    color: red;\n    width: 100px;\n}\n', 'CSS after fix all');
+  await waitProblems(ed, '', 'no CSS problems');
+  const titles = (await fileActions(ed)).map(a => a.title);
+  assert.ok(titles.includes('Workflow Optimizer: no problems found in this file'), 'clean file: ' + titles.join(' | '));
+});
+
+test('HTML check: a misspelled tag is renamed with its end tag; attributes, types and <style> CSS are fixed all at once', async () => {
+  fs.mkdirSync(path.join(ws, 'html2'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'html2', 'kot.png'), '');
+  const ed = await open('html2/strona.html', SKELETON('    <style>\n        p { text-align: middle; }\n    </style>\n    <dvi clas="a">\n        <img scr="kot.png" alt="">\n        <input type="txt" name="x">\n    </dvi>\n'));
+  await waitProblems(ed, 'css-value,html-attr,html-attr,html-tag,html-tag,html-type', 'HTML problems');
+  await runFix(ed, 'html-tag', 'Change to <div>');
+  await waitFor(() => !ed.document.getText().includes('dvi'), 'both tags renamed', 8000);
+  await fixAllInFile(ed);
+  await expectText(ed, SKELETON('    <style>\n        p { text-align: center; }\n    </style>\n    <div class="a">\n        <img src="kot.png" alt="">\n        <input type="text" name="x">\n    </div>\n'), 'HTML after fix all');
+  await waitProblems(ed, '', 'no HTML problems');
+});
+
+test('PHP check: fix all adds ";" and quotes, corrects echo, and checks the SQL string against the .sql file', async () => {
+  fs.mkdirSync(path.join(ws, 'php2'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'php2', 'baza.sql'), 'CREATE TABLE uczniowie (\n  id INT,\n  imie VARCHAR(50)\n);\n');
+  const ed = await open('php2/zapis.php', '<?php\n$conn = mysqli_connect(\'localhost\', \'root\', \'\', \'szkola\');\n$imie = $_POST[imie]\n$sql = "SLECT * FORM uczniowie WHERE imie = $imie";\n$wynik = mysqli_query($conn, $sql);\nehco $imie;\nmysqli_close($conn);\n?>\n');
+  await waitProblems(ed, 'php-key-quotes,php-keyword,php-semicolon,sql-keyword,sql-keyword,sql-text-quotes', 'PHP problems');
+  await fixAllInFile(ed);
+  await expectText(ed, '<?php\n$conn = mysqli_connect(\'localhost\', \'root\', \'\', \'szkola\');\n$imie = $_POST[\'imie\'];\n$sql = "SELECT * FROM uczniowie WHERE imie = \'$imie\'";\n$wynik = mysqli_query($conn, $sql);\necho $imie;\nmysqli_close($conn);\n?>\n', 'PHP after fix all');
+  await waitProblems(ed, '', 'no PHP problems');
+});
+
+test('SQL check: a .sql file gets ";", keywords, quotes, a column and IS NULL fixed; fix all is also a source action', async () => {
+  fs.mkdirSync(path.join(ws, 'sql2'), { recursive: true });
+  const ed = await open('sql2/baza.sql', 'CREATE TABLE klienci (\n  id INT,\n  imie VARCHAR(50)\n)\nINSERT INTO klienci (id, imie) VAULES (1, Jan);\nSLECT imei FROM klienci WHERE imie = NULL;\n');
+  await waitProblems(ed, 'sql-column,sql-keyword,sql-keyword,sql-null,sql-semicolon,sql-text-quotes', 'SQL problems');
+  const source = await vscode.commands.executeCommand('vscode.executeCodeActionProvider', ed.document.uri, new vscode.Range(0, 0, 0, 0), 'source.fixAll');
+  const onSave = source.find(a => a.title === 'Workflow Optimizer: fix all problems in this file');
+  assert.ok(onSave && onSave.edit, 'source.fixAll action: ' + source.map(a => a.title).join(' | '));
+  await fixAllInFile(ed);
+  await expectText(ed, 'CREATE TABLE klienci (\n  id INT,\n  imie VARCHAR(50)\n);\nINSERT INTO klienci (id, imie) VALUES (1, \'Jan\');\nSELECT imie FROM klienci WHERE imie IS NULL;\n', 'SQL after fix all');
+  await waitProblems(ed, '', 'no SQL problems');
+});
+
 // ---------- HTML generators (run on purpose only) ----------
 
 test('Generate Table: a 3x2 table with a header row at the cursor; Tab goes through the cells', async () => {

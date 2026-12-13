@@ -4,10 +4,14 @@ export type Schema = Map<string, string[]>;
 const unquote = (s: string): string => s.replace(/^[`"[]|[`"\]]$/g, '');
 const NOT_A_COLUMN = /^(?:PRIMARY|KEY|INDEX|UNIQUE|CONSTRAINT|FOREIGN|FULLTEXT|SPATIAL|CHECK)\b/i;
 
-/** Tables and columns defined in SQL text (a phpMyAdmin export or a hand-written script). */
-export function parseSchema(sql: string, into: Schema = new Map()): Schema {
+/**
+ * Tables and columns defined in SQL text (a phpMyAdmin export or a hand-written script). `types` gets the type of each
+ * column, keyed "table.column" in lower case.
+ */
+export function parseSchema(sql: string, into: Schema = new Map(), types?: Map<string, string>): Schema {
   const clean = sql.replace(/\/\*[\s\S]*?\*\/|--[^\n]*|#[^\n]*/g, m => ' '.repeat(m.length));
-  const add = (table: string, column: string): void => {
+  const add = (table: string, column: string, type?: string): void => {
+    if (type) types?.set(`${table}.${column}`.toLowerCase(), type.toLowerCase());
     const columns = into.get(table) ?? [];
     if (!columns.includes(column)) columns.push(column);
     into.set(table, columns);
@@ -25,18 +29,18 @@ export function parseSchema(sql: string, into: Schema = new Map()): Schema {
         if (--depth === 0) break;
       }
       if (c === ',' && depth === 1) {
-        const name = /^\s*(`[^`]+`|"[^"]+"|\w+)/.exec(item)?.[1];
-        if (name && !NOT_A_COLUMN.test(item.trim())) add(table, unquote(name));
+        const col = /^\s*(`[^`]+`|"[^"]+"|\w+)\s*(\w+)?/.exec(item);
+        if (col && !NOT_A_COLUMN.test(item.trim())) add(table, unquote(col[1]), col[2]);
         item = '';
       } else {
         item += c;
       }
     }
-    const name = /^\s*(`[^`]+`|"[^"]+"|\w+)/.exec(item)?.[1];
-    if (name && !NOT_A_COLUMN.test(item.trim())) add(table, unquote(name));
+    const col = /^\s*(`[^`]+`|"[^"]+"|\w+)\s*(\w+)?/.exec(item);
+    if (col && !NOT_A_COLUMN.test(item.trim())) add(table, unquote(col[1]), col[2]);
   }
-  for (const m of clean.matchAll(/ALTER\s+TABLE\s+(`[^`]+`|\w+)\s+ADD\s+(?:COLUMN\s+)?(`[^`]+`|\w+)/gi)) {
-    if (!NOT_A_COLUMN.test(m[2])) add(unquote(m[1]), unquote(m[2]));
+  for (const m of clean.matchAll(/ALTER\s+TABLE\s+(`[^`]+`|\w+)\s+ADD\s+(?:COLUMN\s+)?(`[^`]+`|\w+)\s*(\w+)?/gi)) {
+    if (!NOT_A_COLUMN.test(m[2])) add(unquote(m[1]), unquote(m[2]), m[3]);
   }
   return into;
 }

@@ -60,7 +60,7 @@ const TYPING: readonly HelpItem[] = [
   { label: 'getById, numberFromInput, onClick, randomInt…', description: 'JavaScript', detail: 'Exam snippets in the suggestion list (Ctrl+Space): DOM, input values, events, random numbers, arrays, timers.' },
   { label: 'mysqli, mysqliInsert, postValue…', description: 'PHP', detail: 'PHP templates in the suggestion list: connect, query, rows in a while loop, close; form values.' },
   { label: 'SELECT, INSERT INTO, CREATE TABLE…', description: 'SQL', detail: 'In .sql files and in PHP strings that hold SQL; the tables and columns of your .sql files are suggested after FROM, JOIN, SELECT, WHERE, SET.' },
-  { label: IS_MAC ? 'Cmd+.' : 'Ctrl+.', description: 'HTML, PHP, JavaScript', detail: 'On a problem (underlined; listed in the Problems panel): show its quick fixes, for example Add lang="pl", Add </div> before </body>, Change to "getElementById", Create function oblicz(), Add method="post" or Add mysqli_close($conn);.' },
+  { label: IS_MAC ? 'Cmd+.' : 'Ctrl+.', description: 'HTML, CSS, JavaScript, PHP, SQL', detail: 'On a problem (underlined; listed in the Problems panel): show its quick fixes, for example Add lang="pl", Change to <div>, Change to "color", Add ";", Change to "getElementById", Change to $_POST[\'imie\'] or Change to "FROM". Anywhere in a file: fix all problems in this file at once, or see that there are none.' },
   { label: formatKey('alt+\\'), description: 'Inline helper', detail: 'Show inline suggestions (VS Code built-in); Tab accepts, Esc dismisses.' },
   { label: IS_MAC ? 'Cmd+S' : 'Ctrl+S', description: 'HTML, PHP', detail: 'Save: generates DOM handlers from <input> elements above an inline <script> and syncs ids and classes to CSS.' },
 ];

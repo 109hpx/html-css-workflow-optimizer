@@ -22,7 +22,7 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   - snippets for the usual exam tasks: `getById`, `numberFromInput`, `textFromInput`, `showResult`, `onClick`, `checkedValue`, `isChecked`, `setStyle`, `toggleClass`, `addElement`, `randomInt`, `promptNumber`, `roundTo2`, `forArray`, `forOf`, `arraySum`, `everySecond`, `afterDelay`, `onPageLoad`, `switchCase`. Those that start with `getElementById` open the list of ids right away.
 
   Templates and suggestions are turned off with `workflowOptimizer.enableJsTemplates`.
-- **Page check** – HTML and PHP pages are checked as you type; problems appear underlined and in the Problems panel, and `Ctrl+.` (or the light bulb) offers a quick fix for each:
+- **Page check** – HTML, CSS, JavaScript, PHP and SQL files are checked as you type; problems appear underlined and in the Problems panel, and `Ctrl+.` (or the light bulb) offers a quick fix for each:
 
   | Problem | Quick fix |
   |---|---|
@@ -60,7 +60,61 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   | `mysqli_query($sql, $conn)` or `mysqli_query($sql)` | Change to `mysqli_query($conn, $sql)` |
   | `mysqli_fetch_assoc($sql)` (the SQL text instead of the result) | Change to the result of `mysqli_query` |
 
+  More HTML problems:
 
+  | Problem | Quick fix |
+  |---|---|
+  | A misspelled tag: `<dvi>`, `<buton>`, `<tabel>` | Change to `<div>` (its end tag is renamed too) |
+  | A misspelled attribute, or one the element does not take: `clas`, `scr`, `heigth`, `onclik`, `<img href>`, `<a src>`, `className` | Change to `class`, `src`, `height`, `onclick`, `href`… |
+  | `<input type="txt">`, `<button type="sumbit">` | Change to `text` / `submit` |
+  | `<label for="x">` and no element has `id="x"` | Change to a similar id |
+  | `<script src="app.js" />` (the rest of the page is read as JavaScript) | Change to `<script src="app.js"></script>` |
+  | `<link href="styl.css">` without `rel="stylesheet"` | Add `rel="stylesheet"` |
+  | `src="img\kot.png"` (works on Windows only) | Change `\` to `/` |
+
+  CSS is checked in `.css` files (with the ids and classes of the pages that link them), in `<style>` blocks and in `style="…"`:
+
+  | Problem | Quick fix |
+  |---|---|
+  | A misspelled property: `colr`, `backround-color`, `widht` | Change to the right property |
+  | A missing `;` before the next line, `=` instead of `:`, a missing `:` | Add `;` / change to `:` |
+  | A wrong value: `text-align: middle`, `display: flexbox`, `border: 1px solidd red`, `!importnat` | Change to `center`, `flex`, `solid`, `!important` |
+  | A color that does not exist: `rede`, `#12345`, or a Polish name (`czerwony`, `niebieski`) | Change to `red`, `blue`… |
+  | A number without a unit (`width: 100`), a space before the unit (`10 px`), a wrong unit (`100pz`) | Add `px`; remove the space; change to `px` |
+  | `baner { … }` where the page has `id="baner"` / `class="baner"`, or a misspelled tag (`dvi`) | Change to `#baner` / `.baner` / `div` |
+  | A missing `{` or `}`, or a `}` that closes nothing | Add or remove it |
+  | `// comment` (not a comment in CSS: the next rule is lost) | Change to `/* comment */` |
+  | The same property twice in one rule with different values | (a warning: the first one is never used) |
+
+  PHP code is checked in `.php` files (variables and functions of `include`d files count as defined):
+
+  | Problem | Quick fix |
+  |---|---|
+  | A line without `;` (PHP stops with a syntax error) | Add `;` |
+  | A `)` missing before `;`: `strlen($imie;` | Add `)` |
+  | A variable without `$`: `wiek = 18;` | Add `$` |
+  | `ehco`, `pirnt`, a misspelled function (`strlenn`, `mysqli_fetch_asoc`) | Change to `echo`, `print`, `strlen`, `mysqli_fetch_assoc` |
+  | `mysql_query`, `mysql_connect` (removed in PHP 7) | Change to `mysqli_…` |
+  | `$_POST[imie]` (a key without quotes) | Change to `$_POST['imie']` |
+  | `"Wynik: " + $x` (`+` adds numbers) | Change to `.` (and `+=` to `.=`) |
+  | `if ($a = 5)` | Change to `==` |
+  | `'Witaj $imie'` (single quotes print the name, not the value) | Change to double quotes |
+  | `$imei` when only `$imie` gets a value | Change to `$imie` |
+  | A `{` never closed, a `}` that closes nothing | Add `}` at the end / remove it |
+
+  SQL is checked in `.sql` files and in PHP strings that hold a whole query (with the tables of the `.sql` files in the folder and the two above it):
+
+  | Problem | Quick fix |
+  |---|---|
+  | A misspelled keyword: `SLECT`, `FORM`, `WHER`, `VAULES`, `INOT`, `ODRER` | Change to `SELECT`, `FROM`, `WHERE`… |
+  | A table or column the `.sql` files do not have (`imei`, `u.nazwsko`) | Change to a similar name |
+  | `WHERE x = NULL` (never true) | Change to `IS NULL` / `IS NOT NULL` |
+  | A missing `;` between two statements in a `.sql` file | Add `;` |
+  | `VALUES (1, Jan)` (text without quotes) | Change to `'Jan'` |
+  | `WHERE imie = $imie` in PHP, for a text column | Change to `'$imie'` |
+  | More or fewer values than columns in `INSERT` | (shown, with the columns) |
+
+  **`Ctrl+.` anywhere in the file** offers *Workflow Optimizer: fix all problems in this file*: every problem with one sure fix is fixed at once (a few passes, since a fix may show the next problem); what needs your choice is left for its own `Ctrl+.`. In a file without problems the same menu says *no problems found in this file*. To fix everything when saving, add `"editor.codeActionsOnSave": { "source.fixAll.workflowOptimizer": "explicit" }` to your settings.
 
   Pages without `<html>` / `<head>` (parts for `include`) skip the structure checks; PHP values such as `src="<?= $file ?>"` and tags printed by PHP are not checked, and ids are not checked when PHP may print more of them. Turn it off with `workflowOptimizer.enablePageCheck`.
 - **PHP and SQL help** – in the suggestion list (`Ctrl+Space`):
@@ -80,7 +134,7 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
   - Workflow Enhancer and inline suggestions are off, also after VS Code is restarted; templates, auto-closing and the page check keep working;
   - reminders come at 30, 10, 5 and 1 minute left.
 
-  Click the countdown to check your pages so far, or to finish (confirmed in a dialog). Finishing, or the time running out, shows how many errors and warnings the page check still finds in every HTML and PHP page. VS Code's own chat is not turned off by this extension.
+  Click the countdown to check your pages so far, or to finish (confirmed in a dialog). Finishing, or the time running out, shows how many errors and warnings the page check still finds in every HTML, PHP, JavaScript, CSS and SQL file. VS Code's own chat is not turned off by this extension.
 - **Smart tagging** – auto-closes tags, renames the closing tag with the opening one, and wraps existing text for `<b>`, `<strong>`, `<s>`, `<i>`, `<u>`.
 - **Templates** – `@` + Enter in HTML inserts a page skeleton; `#` + Enter in CSS (or inside an HTML `<style>` block) inserts a base stylesheet. Works whether or not the suggestion list is already open.
 - **HTML → CSS sync** – appends missing `#id{}` and `.class{}` rules (Polish and other non-ASCII names included) to the linked stylesheet and reports ids and classes no longer used in HTML. A page that links no stylesheet uses `styl.css` / `style.css` or another CSS file next to it (or in `css/`), else a new `styl.css`, and on save offers **Add Link** to put the `<link rel="stylesheet">` in its `<head>`.
@@ -179,7 +233,7 @@ Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored 
 | `workflowOptimizer.inlineDelayMs` | `700` | AUTO mode: delay before a line suggestion, in ms |
 | `workflowOptimizer.contextLimit` | `20000` | Characters of project files and attachments sent with a Workflow Enhancer request (min. 2000) |
 | `workflowOptimizer.enableJsTemplates` | `true` | JavaScript `if(` / `for(` / `while(` / `switch(` / `do while` templates, id / class / function suggestions and exam snippets |
-| `workflowOptimizer.enablePageCheck` | `true` | Page check with quick fixes in HTML and PHP pages, forms, PHP / mysqli and JavaScript |
+| `workflowOptimizer.enablePageCheck` | `true` | Code check with quick fixes in HTML, CSS, JavaScript, PHP and SQL (Ctrl+. anywhere fixes the whole file) |
 | `workflowOptimizer.enablePhpSqlTemplates` | `true` | mysqli templates, SQL templates, and table / column suggestions from `.sql` files |
 
 The extension sets `html.autoClosingTags` to `false` by default to avoid duplicate closing tags.

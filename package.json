@@ -1,8 +1,8 @@
 {
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
-  "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript templates, suggestions and checks, a page check with quick fixes (also for forms, PHP and mysqli), PHP and SQL templates with table and column suggestions, HTML generators (tables, lists, page layouts), an exam practice mode, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.12.0",
+  "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript templates, suggestions and checks, a code check with quick fixes for HTML, CSS, JavaScript, PHP and SQL (Ctrl+. fixes a whole file), PHP and SQL templates with table and column suggestions, HTML generators (tables, lists, page layouts), an exam practice mode, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
+  "version": "0.13.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -287,7 +287,7 @@
           "type": "boolean",
           "default": true,
           "order": 14,
-          "description": "Reports common mistakes in HTML and PHP pages in the Problems panel: a missing <!DOCTYPE html>, lang, <meta charset> or <title>, images without alt text, duplicate ids, unclosed or stray tags, and stylesheets, scripts or images that do not exist. In JavaScript (.js files and <script> blocks): misspelled DOM names (getElementByID, innerHtml, lenght), ids and classes the page does not have, onclick=\"…\" calling a function that does not exist, if (a = 5), form values added as text, and scripts in <head> that run before the elements exist. Each problem has a quick fix (Ctrl+.)."
+          "description": "Checks HTML, CSS, JavaScript, PHP and SQL as you type and lists the problems in the Problems panel: page structure (doctype, lang, charset, title, alt, duplicate ids, unclosed tags, missing files), misspelled tags, attributes, CSS properties, values, colors and units, DOM names, PHP functions and SQL keywords, a missing ; in CSS, PHP and SQL, ids and classes the page does not have, forms and the PHP that reads them, mysqli calls, and tables and columns the .sql files do not have. Each problem has a quick fix (Ctrl+.), and Ctrl+. anywhere in a file offers to fix all of them at once."
         }
       }
     },
