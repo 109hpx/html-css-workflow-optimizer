@@ -3,8 +3,11 @@ import { AiProvider, PROVIDER_LABELS, Settings, errorMessage } from '../config';
 import { AiError, AiRequest, complete, copilotAvailable, providerReady, reportedUsage } from './client';
 import { globalState, providerConfig } from './credentials';
 
-/** Fallback mode: COP first, then the next provider whenever one reports that its usage limit is reached. */
-export const FALLBACK_CHAIN: readonly AiProvider[] = ['copilot', 'gemini-3.5-flash', 'groq', 'claude'];
+/**
+ * Fallback mode: COP first, then CLD, GEM, GQ and LOCAL, moving on whenever a provider reports that its usage
+ * limit is reached, has no key, is not signed in, is overloaded or cannot be reached.
+ */
+export const FALLBACK_CHAIN: readonly AiProvider[] = ['copilot', 'claude', 'gemini-3.5-flash', 'groq', 'local'];
 /** How long a provider that hit its limit is tried last, when it did not say when the limit lifts. */
 const LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
 const LIMITS_STATE_KEY = 'workflowOptimizer.limitReachedUntil';
@@ -57,7 +60,8 @@ export interface Answer {
 
 /**
  * Sends the request along the mode's chain. Only Fallback mode has more than one provider: a provider that
- * reports a usage limit, has no key or is not signed in is skipped, and the same request goes to the next.
+ * reports a usage limit, has no key, is not signed in, is overloaded or cannot be reached is skipped, and the same
+ * request goes to the next.
  * Any other error stops the chain, so the user sees it (with Retry).
  */
 export async function completeForEnhancer(req: AiRequest, token: vscode.CancellationToken, s: Settings): Promise<Answer> {

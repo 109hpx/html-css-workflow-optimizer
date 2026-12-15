@@ -529,7 +529,8 @@ export async function complete(req: AiRequest, token: vscode.CancellationToken, 
     }
     if (watchdog.expired === 'idle') throw new AiError(`${label} stopped answering: nothing arrived for ${IDLE_TIMEOUT_MS / 1000}s.`);
     if (err instanceof AiError) throw err;
-    throw new AiError(`Could not reach ${label}: ${maskProviderText(errorMessage(err), label)}`);
+    // No connection (a LOCAL server that is not running, a network problem): Fallback mode tries the next provider.
+    throw new AiError(`Could not reach ${label}: ${maskProviderText(errorMessage(err), label)}`, undefined, 'unavailable');
   } finally {
     watchdog.stop();
     onCancel.dispose();

@@ -1183,6 +1183,56 @@ test('CLD: Select Model lists the CLD models, and the picked one is used for the
   }
 });
 
+test('Fallback: the order is COP, CLD, GEM, GQ, LOCAL; CLD answers first, and after a CLD limit the same request goes on to LOCAL', async () => {
+  const mode = vscode.extensions.getExtension('workflow-optimizer.html-css-workflow-optimizer').packageJSON
+    .contributes.configuration.properties['workflowOptimizer.enhancerMode'];
+  assert.match(mode.enumDescriptions[mode.enum.indexOf('Fallback')], /COP first and switches to CLD, then GEM-3\.5-f, then GQ, then LOCAL/);
+  // No GEM or GQ key here (the dummy GQ key from the settings migration is removed), so nothing reaches the internet.
+  await set('GQ API Key', undefined);
+  await sleep(800);
+  claudeRequests.length = 0;
+  claudeReplies.push(claudeModels(['claude-opus-5-5']));
+  await set('CLD API Key', CLAUDE_KEY);
+  await afterClaudeRequest(1); // the key is verified
+  await waitFor(() => cfg().inspect('CLD API Key')?.globalValue === '•••• saved (encrypted)', 'CLD key stored', 8000);
+  await vscode.commands.executeCommand('notifications.clearAll');
+  await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
+  await set('enhancerMode', 'Fallback');
+  try {
+    requests.length = 0;
+    claudeRequests.length = 0;
+    claudeReplies.push({ text: ['.a{', 'display:grid', '}'] });
+    const first = await open('fallback-cld.css', '.a{float:left}\n.b{}\n');
+    await enhance(first, async () => {
+      await afterClaudeRequest(1);
+      await acceptPrimary(); // Preview
+      await waitFor(() => first.document.getText() === '.a{display:grid}\n.b{}\n', 'CLD answer in the editor');
+      await sleep(400);
+      await acceptPrimary(); // Apply
+    });
+    assert.strictEqual(first.document.getText(), '.a{display:grid}\n.b{}\n');
+    assert.strictEqual(requests.length, 0, 'LOCAL is not asked while CLD answers');
+
+    claudeRequests.length = 0;
+    claudeReplies.push({ status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'Number of requests has exceeded your rate limit' } } });
+    replies.push('.a{display:block}');
+    const second = await open('fallback-local.css', '.a{float:left}\n.b{}\n');
+    await enhance(second, async () => {
+      await afterRequest(1);
+      await acceptPrimary(); // Preview
+      await waitFor(() => second.document.getText() === '.a{display:block}\n.b{}\n', 'LOCAL answer in the editor');
+      await sleep(400);
+      await acceptPrimary(); // Apply
+    });
+    assert.strictEqual(second.document.getText(), '.a{display:block}\n.b{}\n');
+    assert.strictEqual(claudeRequests.length, 1, 'CLD was asked once, before LOCAL');
+    assert.strictEqual(requests.length, 1, 'then LOCAL got the same request');
+    assert.strictEqual(requests[0].messages[1].content, claudeRequests[0].body.messages[0].content, 'the same request');
+  } finally {
+    await set('enhancerMode', 'Select');
+  }
+});
+
 test('CLD: clearing "CLD API Key" deletes the stored key; Workflow Enhancer then asks for a key and sends nothing', async () => {
   await set('CLD API Key', undefined);
   await sleep(800);

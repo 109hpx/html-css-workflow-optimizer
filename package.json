@@ -2,7 +2,7 @@
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
   "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript templates, suggestions and checks, a code check with quick fixes for HTML, CSS, JavaScript, PHP and SQL (Ctrl+. fixes a whole file), PHP and SQL templates with table and column suggestions, HTML generators (tables, lists, page layouts), an exam practice mode, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -178,7 +178,7 @@
           "enumDescriptions": [
             "The selected provider does Workflow Enhancer and inline suggestions.",
             "The preferred provider does Workflow Enhancer; COP does inline suggestions.",
-            "Workflow Enhancer uses COP first and switches to GEM-3.5-f, then GQ, then CLD, when a provider reports that its usage limit is reached. COP does inline suggestions."
+            "Workflow Enhancer uses COP first and switches to CLD, then GEM-3.5-f, then GQ, then LOCAL, when a provider reports that its usage limit is reached, has no key or cannot be reached. COP does inline suggestions."
           ],
           "default": "Hybrid",
           "order": 2,

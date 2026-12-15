@@ -206,9 +206,9 @@ Providers: **GEM-3.5-f**, **GQ**, **CLD** (API key needed), **COP** (uses your s
 |---|---|---|
 | **Select** | the selected provider | the selected provider |
 | **Hybrid** (default) | the preferred provider | COP |
-| **Fallback** | COP, then GEM-3.5-f, then GQ, then CLD | COP |
+| **Fallback** | COP, then CLD, then GEM-3.5-f, then GQ, then LOCAL | COP |
 
-In **Fallback** mode a provider that reports that its usage limit is reached (or has no key, or is not signed in) is skipped and the same request goes straight to the next one. A provider that hit its limit is tried last until the limit lifts. A provider that is overloaded or briefly down (HTTP 500/502/503/504/529, for example *This model is currently experiencing high demand*) is asked again by itself after 1.5 s and 4 s; if it still cannot answer, Fallback mode goes on to the next provider, and the other modes show the error with **Retry**. **Fallback Threshold** also moves a provider to the end once its reported usage passes that share of its limit; GQ and CLD report usage.
+In **Fallback** mode a provider that reports that its usage limit is reached (or has no key, is not signed in, or cannot be reached, such as LOCAL when no server is running) is skipped and the same request goes straight to the next one. A provider that hit its limit is tried last until the limit lifts. A provider that is overloaded or briefly down (HTTP 500/502/503/504/529, for example *This model is currently experiencing high demand*) is asked again by itself after 1.5 s and 4 s; if it still cannot answer, Fallback mode goes on to the next provider, and the other modes show the error with **Retry**. **Fallback Threshold** also moves a provider to the end once its reported usage passes that share of its limit; GQ and CLD report usage.
 
 Answers are streamed: the progress notification shows how long Workflow Enhancer has waited and, once the answer starts, how many characters arrived. Models that think before answering (such as GEM-3.5-f's flash models) can be silent for a minute or more, so a request is given up only when nothing arrives for 3 minutes before the answer starts, or for 60 s in the middle of it. Cancel stops it at any time.
 
