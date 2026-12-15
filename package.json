@@ -2,7 +2,7 @@
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
   "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript templates, suggestions and checks, a code check with quick fixes for HTML, CSS, JavaScript, PHP and SQL (Ctrl+. fixes a whole file), PHP and SQL templates with table and column suggestions, HTML generators (tables, lists, page layouts), an exam practice mode, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -178,7 +178,7 @@
           "enumDescriptions": [
             "The selected provider does Workflow Enhancer and inline suggestions.",
             "The preferred provider does Workflow Enhancer; COP does inline suggestions.",
-            "Workflow Enhancer uses COP first and switches to GEM-3.5-f, then GQ, when a provider reports that its usage limit is reached. COP does inline suggestions."
+            "Workflow Enhancer uses COP first and switches to GEM-3.5-f, then GQ, then CLD, when a provider reports that its usage limit is reached. COP does inline suggestions."
           ],
           "default": "Hybrid",
           "order": 2,
@@ -190,19 +190,21 @@
           "minimum": 1,
           "maximum": 100,
           "order": 3,
-          "markdownDescription": "Fallback mode: share of a provider's limit (in %) after which it is moved to the end of the order. It applies only to providers that report their usage in each answer (GQ). The others switch when they report that their limit is reached."
+          "markdownDescription": "Fallback mode: share of a provider's limit (in %) after which it is moved to the end of the order. It applies only to providers that report their usage in each answer (GQ and CLD). The others switch when they report that their limit is reached."
         },
         "workflowOptimizer.selected/PreferredProvider": {
           "type": "string",
           "enum": [
             "GEM-3.5-f",
             "GQ",
+            "CLD",
             "COP",
             "LOCAL"
           ],
           "enumDescriptions": [
             "Needs a GEM-3.5-f API key.",
             "Needs a GQ API key.",
+            "Needs a CLD API key.",
             "Uses your COP sign-in in VS Code; no API key needed.",
             "A server on this computer (LOCAL Endpoint); API key optional."
           ],
@@ -224,23 +226,30 @@
           "order": 6,
           "markdownDescription": "Paste your GQ API key here. It is moved to VS Code's encrypted storage at once, and this field then shows `•••• saved (encrypted)`. Clear the field to delete the stored key. You can also use [Set API Key](command:workflowOptimizer.setApiKey)."
         },
-        "workflowOptimizer.LOCAL API Key": {
+        "workflowOptimizer.CLD API Key": {
           "type": "string",
           "default": "",
           "scope": "machine",
           "order": 7,
+          "markdownDescription": "Paste your CLD API key here. It is moved to VS Code's encrypted storage at once, and this field then shows `•••• saved (encrypted)`. Clear the field to delete the stored key. You can also use [Set API Key](command:workflowOptimizer.setApiKey)."
+        },
+        "workflowOptimizer.LOCAL API Key": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "order": 8,
           "markdownDescription": "Paste your LOCAL API key here. It is moved to VS Code's encrypted storage at once, and this field then shows `•••• saved (encrypted)`. Clear the field to delete the stored key. Most LOCAL servers need no key. You can also use [Set API Key](command:workflowOptimizer.setApiKey)."
         },
         "workflowOptimizer.LOCAL Endpoint": {
           "type": "string",
           "default": "",
-          "order": 8,
+          "order": 9,
           "description": "Address of the LOCAL server's chat completions endpoint. Leave empty for http://localhost:11434/v1/chat/completions; other servers usually use a different port, e.g. http://localhost:1234/v1/chat/completions."
         },
         "workflowOptimizer.enableInlineHelper": {
           "type": "boolean",
           "default": true,
-          "order": 9,
+          "order": 10,
           "description": "Enable the inline helper, whatever the provider and whether or not Workflow Enhancer is enabled."
         },
         "workflowOptimizer.inlineTriggerMode": {
@@ -254,39 +263,39 @@
             "Suggest only when triggered (Trigger Inline Helper command or Alt+\\)."
           ],
           "default": "AUTO",
-          "order": 10,
+          "order": 11,
           "description": "When the inline helper suggests the rest of a line."
         },
         "workflowOptimizer.inlineDelayMs": {
           "type": "number",
           "default": 700,
           "minimum": 0,
-          "order": 11,
+          "order": 12,
           "description": "AUTO mode: how long to wait after typing stops before a line suggestion is shown (in ms, default 700)."
         },
         "workflowOptimizer.contextLimit": {
           "type": "number",
           "default": 20000,
           "minimum": 2000,
-          "order": 12,
+          "order": 13,
           "description": "Workflow Enhancer: the most characters of project files and attachments sent with one request (default 20000, about 5000 tokens). Lower it if a provider rejects requests as too large; raise it for bigger projects or documents."
         },
         "workflowOptimizer.enableJsTemplates": {
           "type": "boolean",
           "default": true,
-          "order": 13,
+          "order": 14,
           "description": "JavaScript help in .js files and in <script> blocks of HTML and PHP pages: typing if(, for(, while( or switch( alone on a line, or do while, inserts a statement template (Ctrl+Z restores what you typed); the page's ids and classes are suggested in getElementById('…') and querySelector('…'), its functions in onclick=\"…\", and snippets for the usual exam tasks (getById, numberFromInput, onClick, randomInt…) appear in the suggestion list."
         },
         "workflowOptimizer.enablePhpSqlTemplates": {
           "type": "boolean",
           "default": true,
-          "order": 15,
+          "order": 16,
           "description": "PHP and SQL help in the suggestion list: mysqli templates in PHP code (mysqli, mysqliInsert, mysqliRow, postValue, issetPost), SQL statement templates in .sql files and in PHP strings that hold SQL, and the tables and columns of the workspace's .sql files after FROM, JOIN, INTO, UPDATE, SET, WHERE…"
         },
         "workflowOptimizer.enablePageCheck": {
           "type": "boolean",
           "default": true,
-          "order": 14,
+          "order": 15,
           "description": "Checks HTML, CSS, JavaScript, PHP and SQL as you type and lists the problems in the Problems panel: page structure (doctype, lang, charset, title, alt, duplicate ids, unclosed tags, missing files), misspelled tags, attributes, CSS properties, values, colors and units, DOM names, PHP functions and SQL keywords, a missing ; in CSS, PHP and SQL, ids and classes the page does not have, forms and the PHP that reads them, mysqli calls, and tables and columns the .sql files do not have. Each problem has a quick fix (Ctrl+.), and Ctrl+. anywhere in a file offers to fix all of them at once."
         }
       }
@@ -348,5 +357,8 @@
     "@vscode/vsce": "^4.1.1",
     "pdfjs-dist": "6.5.438",
     "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0"
   }
 }

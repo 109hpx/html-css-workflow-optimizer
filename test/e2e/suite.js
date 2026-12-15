@@ -71,6 +71,42 @@ const server = http.createServer((req, res) => {
   });
 });
 
+// Fake CLD (Messages API). The extension's SDK client finds it through ANTHROPIC_BASE_URL, set in run().
+// A reply is { status, body } for a JSON answer, or { text: [pieces] } for an answer streamed as SSE events.
+const claudeReplies = [];
+const claudeRequests = [];
+const claudeServer = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', c => { body += c; });
+  req.on('end', () => {
+    claudeRequests.push({ method: req.method, url: req.url, headers: req.headers, body: body ? JSON.parse(body) : undefined });
+    const r = claudeReplies.shift() ?? { status: 500, body: { type: 'error', error: { type: 'api_error', message: 'no reply queued' } } };
+    if (!r.text) {
+      res.writeHead(r.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(r.body));
+      return;
+    }
+    const model = req.headers['content-type'] && body ? JSON.parse(body).model : 'claude-opus-5-5';
+    const events = [
+      ['message_start', { type: 'message_start', message: { id: 'msg_e2e', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } }],
+      ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+      ['ping', { type: 'ping' }],
+      ...r.text.map(text => ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }]),
+      ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+      ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 9 } }],
+      ['message_stop', { type: 'message_stop' }],
+    ];
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
+  });
+});
+const CLAUDE_KEY = `sk-ant-api03-e2e-${'k'.repeat(40)}`;
+const claudeModels = ids => ({ status: 200, body: { data: ids.map(id => ({ id, type: 'model', display_name: id, created_at: '2026-01-01T00:00:00Z' })), has_more: false, first_id: ids[0], last_id: ids[ids.length - 1] } });
+async function afterClaudeRequest(n) {
+  await waitFor(() => claudeRequests.length >= n, `CLD request ${n}`);
+  await sleep(500);
+}
+
 /**
  * Writes a workspace file and waits until VS Code shows the new content in any open document of it:
  * otherwise CSS sync can read the old content and its save then conflicts with the file on disk.
@@ -1067,6 +1103,104 @@ test('Inline helper AUTO: typing at the end of a line requests a suggestion afte
   await set('inlineDelayMs', undefined);
 });
 
+// ---------- CLD provider against the fake Messages API ----------
+
+test('CLD: a key pasted into "CLD API Key" moves to encrypted storage and is verified with the CLD models list', async () => {
+  await vscode.commands.executeCommand('notifications.clearAll');
+  claudeRequests.length = 0;
+  claudeReplies.push(claudeModels(['claude-opus-5-5', 'claude-haiku-5-5']));
+  await set('CLD API Key', CLAUDE_KEY);
+  await waitFor(() => cfg().inspect('CLD API Key')?.globalValue === '•••• saved (encrypted)', 'marker in the CLD field', 8000);
+  await afterClaudeRequest(1);
+  assert.strictEqual(claudeRequests[0].method, 'GET');
+  assert.match(claudeRequests[0].url, /^\/v1\/models/);
+  assert.strictEqual(claudeRequests[0].headers.authorization, `Bearer ${CLAUDE_KEY}`, 'the stored key is sent');
+  assert.ok(!JSON.stringify(vscode.workspace.getConfiguration('workflowOptimizer').inspect('CLD API Key')).includes('sk-ant-'), 'no plain key left in settings');
+});
+
+test('CLD: the provider setting offers CLD; Workflow Enhancer streams the CLD answer, Preview and Apply keep it', async () => {
+  const provider = vscode.extensions.getExtension('workflow-optimizer.html-css-workflow-optimizer').packageJSON
+    .contributes.configuration.properties['workflowOptimizer.selected/PreferredProvider'];
+  assert.deepStrictEqual(provider.enum, ['GEM-3.5-f', 'GQ', 'CLD', 'COP', 'LOCAL']);
+  await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
+  await set('selected/PreferredProvider', 'CLD');
+  try {
+    requests.length = 0;
+    claudeRequests.length = 0;
+    claudeReplies.push({ text: ['.a{', 'display:flex', '}'] });
+    const ed = await open('cld.css', '.a{float:left}\n.b{}\n');
+    await enhance(ed, async () => {
+      await afterClaudeRequest(1);
+      await acceptPrimary(); // Preview
+      await waitFor(() => ed.document.getText() === '.a{display:flex}\n.b{}\n', 'CLD preview in the editor');
+      await sleep(400);
+      await acceptPrimary(); // Apply
+    });
+    assert.strictEqual(ed.document.getText(), '.a{display:flex}\n.b{}\n');
+    assert.strictEqual(requests.length, 0, 'LOCAL was not asked');
+    const r = claudeRequests[0];
+    assert.match(r.url, /^\/v1\/messages/);
+    assert.strictEqual(r.headers.authorization, `Bearer ${CLAUDE_KEY}`);
+    assert.strictEqual(r.body.model, 'claude-opus-5-5');
+    assert.strictEqual(r.body.stream, true);
+    assert.deepStrictEqual(r.body.output_config, { effort: 'medium' });
+    assert.ok(!('temperature' in r.body), 'no sampling settings');
+    assert.ok(r.body.messages[0].content.includes('Instruction: use flexbox'));
+  } finally {
+    await set('selected/PreferredProvider', 'LOCAL');
+  }
+});
+
+test('CLD: Select Model lists the CLD models, and the picked one is used for the next request', async () => {
+  await set('selected/PreferredProvider', 'CLD');
+  try {
+    claudeRequests.length = 0;
+    claudeReplies.push(claudeModels(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']));
+    const done = vscode.commands.executeCommand('workflowOptimizer.selectModel');
+    await sleep(700);
+    await acceptItem(); // CLD: the provider Workflow Enhancer uses first is listed first
+    await afterClaudeRequest(1);
+    await sleep(300);
+    await nextItem(); // past "Provider default" to the first model: haiku-5-5
+    await acceptItem();
+    await done;
+    claudeReplies.push({ text: ['<li>Trzy</li>'] });
+    await set('inlineTriggerMode', 'MANUAL');
+    const ed = await open('cld-inline.html', '<ul>\n    ');
+    place(ed, 1, 4);
+    await vscode.commands.executeCommand('workflowOptimizer.triggerInlineHelper');
+    await afterClaudeRequest(2);
+    await vscode.commands.executeCommand('editor.action.inlineSuggest.commit');
+    await waitFor(() => ed.document.getText().includes('<li>Trzy</li>'), 'CLD inline suggestion inserted', 8000)
+      .catch(() => { throw new Error(`document is ${JSON.stringify(ed.document.getText())}`); });
+    const r = claudeRequests[1].body;
+    assert.strictEqual(r.model, 'claude-haiku-5-5', 'the picked model');
+    assert.deepStrictEqual(r.output_config, { effort: 'low' }, 'inline suggestions ask for little thinking');
+    assert.ok(!('fallbacks' in r), 'no server-side fallback for Haiku 5.5');
+  } finally {
+    await set('inlineTriggerMode', undefined);
+    await set('selected/PreferredProvider', 'LOCAL');
+  }
+});
+
+test('CLD: clearing "CLD API Key" deletes the stored key; Workflow Enhancer then asks for a key and sends nothing', async () => {
+  await set('CLD API Key', undefined);
+  await sleep(800);
+  await set('selected/PreferredProvider', 'CLD');
+  try {
+    claudeRequests.length = 0;
+    const ed = await open('cld-nokey.css', '.a{float:left}\n.b{}\n');
+    await enhance(ed, async () => {
+      await sleep(1500);
+      await vscode.commands.executeCommand('notifications.clearAll');
+    });
+    assert.strictEqual(claudeRequests.length, 0);
+    assert.strictEqual(ed.document.getText(), '.a{float:left}\n.b{}\n');
+  } finally {
+    await set('selected/PreferredProvider', 'LOCAL');
+  }
+});
+
 // ---------- Exam practice ----------
 
 
@@ -1117,6 +1251,9 @@ exports.run = async function run() {
     apiKey: userValue('apiKey'),
   };
   await new Promise(r => server.listen(0, '127.0.0.1', r));
+  await new Promise(r => claudeServer.listen(0, '127.0.0.1', r));
+  // The CLD client (Anthropic SDK) sends its requests here, never to the real service.
+  process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${claudeServer.address().port}`;
   // Everything below talks to the fake server only: Select mode with LOCAL.
   await set('enhancerMode', 'Select');
   await set('selected/PreferredProvider', 'LOCAL');
@@ -1139,6 +1276,7 @@ exports.run = async function run() {
     await cleanUp();
   }
   server.close();
+  claudeServer.close();
   say(`\n${tests.length - failed}/${tests.length} passed`);
   if (failed) throw new Error(`${failed} end-to-end test(s) failed`);
 };

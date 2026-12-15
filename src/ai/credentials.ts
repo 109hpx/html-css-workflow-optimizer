@@ -3,18 +3,24 @@ import { AiProvider, PROVIDER_LABELS, errorMessage, settings } from '../config';
 
 export type KeyedProvider = Exclude<AiProvider, 'copilot'>;
 
-export const KEYED_PROVIDERS: readonly KeyedProvider[] = ['gemini-3.5-flash', 'groq', 'local'];
+export const KEYED_PROVIDERS: readonly KeyedProvider[] = ['gemini-3.5-flash', 'groq', 'claude', 'local'];
 /** Settings fields where a key can be pasted; the value is moved to encrypted storage at once. */
 export const KEY_SETTINGS: Readonly<Record<KeyedProvider, string>> = {
   'gemini-3.5-flash': 'GEM-3-5-f API Key',
   groq: 'GQ API Key',
+  claude: 'CLD API Key',
   local: 'LOCAL API Key',
 };
 /** What a key field shows once its key is in encrypted storage. */
 export const KEY_MARKER = '•••• saved (encrypted)';
 
-// Google keys: the classic "AIza…" and the newer "AQ.…" format.
-const KEY_PREFIXES: readonly [prefix: string, provider: KeyedProvider][] = [['gsk_', 'groq'], ['AIza', 'gemini-3.5-flash'], ['AQ.', 'gemini-3.5-flash']];
+// Google keys: the classic "AIza…" and the newer "AQ.…" format. CLD keys start with "sk-ant-".
+const KEY_PREFIXES: readonly [prefix: string, provider: KeyedProvider][] = [
+  ['gsk_', 'groq'],
+  ['AIza', 'gemini-3.5-flash'],
+  ['AQ.', 'gemini-3.5-flash'],
+  ['sk-ant-', 'claude'],
+];
 const secretName = (p: AiProvider): string => `workflowOptimizer.apiKey.${p}`;
 const modelStateKey = (p: AiProvider): string => `workflowOptimizer.model.${p}`;
 
@@ -82,7 +88,7 @@ export async function providerConfig(provider: AiProvider): Promise<ProviderConf
 }
 
 /**
- * Watches the GEM / GQ / LOCAL key fields in Settings: a pasted key goes to encrypted storage and the field
+ * Watches the GEM / GQ / CLD / LOCAL key fields in Settings: a pasted key goes to encrypted storage and the field
  * shows KEY_MARKER; clearing a field that showed the marker deletes the stored key. The fields are
  * machine-scoped, so Settings Sync never carries them to another computer.
  */

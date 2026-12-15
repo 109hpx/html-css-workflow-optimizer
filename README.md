@@ -200,27 +200,29 @@ Workflow Enhancer knows PHP: it keeps `<?php … ?>` blocks valid, uses mysqli f
 
 ## Providers and Enhancer Mode
 
-Providers: **GEM-3.5-f**, **GQ** (API key needed), **COP** (uses your sign-in in VS Code, no key) and **LOCAL** (a server on this computer, see `LOCAL Endpoint`).
+Providers: **GEM-3.5-f**, **GQ**, **CLD** (API key needed), **COP** (uses your sign-in in VS Code, no key) and **LOCAL** (a server on this computer, see `LOCAL Endpoint`).
 
 | Enhancer Mode | Workflow Enhancer | Inline suggestions |
 |---|---|---|
 | **Select** | the selected provider | the selected provider |
 | **Hybrid** (default) | the preferred provider | COP |
-| **Fallback** | COP, then GEM-3.5-f, then GQ | COP |
+| **Fallback** | COP, then GEM-3.5-f, then GQ, then CLD | COP |
 
-In **Fallback** mode a provider that reports that its usage limit is reached (or has no key, or is not signed in) is skipped and the same request goes straight to the next one. A provider that hit its limit is tried last until the limit lifts. A provider that is overloaded or briefly down (HTTP 500/502/503/504, for example *This model is currently experiencing high demand*) is asked again by itself after 1.5 s and 4 s; if it still cannot answer, Fallback mode goes on to the next provider, and the other modes show the error with **Retry**. **Fallback Threshold** also moves a provider to the end once its reported usage passes that share of its limit; only GQ reports usage.
+In **Fallback** mode a provider that reports that its usage limit is reached (or has no key, or is not signed in) is skipped and the same request goes straight to the next one. A provider that hit its limit is tried last until the limit lifts. A provider that is overloaded or briefly down (HTTP 500/502/503/504/529, for example *This model is currently experiencing high demand*) is asked again by itself after 1.5 s and 4 s; if it still cannot answer, Fallback mode goes on to the next provider, and the other modes show the error with **Retry**. **Fallback Threshold** also moves a provider to the end once its reported usage passes that share of its limit; GQ and CLD report usage.
 
 Answers are streamed: the progress notification shows how long Workflow Enhancer has waited and, once the answer starts, how many characters arrived. Models that think before answering (such as GEM-3.5-f's flash models) can be silent for a minute or more, so a request is given up only when nothing arrives for 3 minutes before the answer starts, or for 60 s in the middle of it. Cancel stops it at any time.
 
+**CLD** uses the `opus-5-5` model unless **Select Model** picks another (`sonnet-5-5` or `haiku-5-5` answer faster and cost less). Workflow Enhancer asks it for medium effort and inline suggestions for low effort, so short suggestions come quickly. When a model declines a request, CLD itself passes it on to the model it recommends for that kind of request (on the models that support this); if no model answers, the error says the request was declined. CLD requests go through the official SDK, which sends them to `ANTHROPIC_BASE_URL` when that environment variable is set (for example a company gateway). The key always comes from this extension's encrypted storage, never from `ANTHROPIC_API_KEY`.
+
 ## API keys
 
-Paste a key into its field in Settings (**GEM-3-5-f API Key**, **GQ API Key**, **LOCAL API Key**), or run **Workflow Optimizer: Set API Key**. Either way the key:
+Paste a key into its field in Settings (**GEM-3-5-f API Key**, **GQ API Key**, **CLD API Key**, **LOCAL API Key**), or run **Workflow Optimizer: Set API Key**. Either way the key:
 
 - is moved at once to VS Code's encrypted secret storage (OS keychain); the field only shows `•••• saved (encrypted)`, so `settings.json` and Settings Sync never hold the key;
 - is kept separately per provider, so switching providers needs no re-entering;
 - is verified right after saving.
 
-Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored key. **Workflow Optimizer: Select Model** (Command Palette) picks another model of a provider, for example when one is retired. Settings of earlier versions (provider, endpoint, model, a plain-text key) are moved to the new ones on startup. Google keys are recognised in both formats (`AIza…` and the newer `AQ.…`), so a key pasted into the wrong provider's field is pointed out.
+Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored key. **Workflow Optimizer: Select Model** (Command Palette) picks another model of a provider, for example when one is retired. Settings of earlier versions (provider, endpoint, model, a plain-text key) are moved to the new ones on startup. Google keys are recognised in both formats (`AIza…` and the newer `AQ.…`), and CLD keys by `sk-ant-…`, so a key pasted into the wrong provider's field is pointed out.
 
 ## Settings
 
@@ -230,9 +232,10 @@ Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored 
 | `workflowOptimizer.enableEnhancer` | `false` | Enable Workflow Enhancer (Enhance Selection) |
 | `workflowOptimizer.enhancerMode` | `Hybrid` | `Select`, `Hybrid` or `Fallback` |
 | `workflowOptimizer.fallbackThreshold` | `75` | Fallback mode: % of a reported limit after which a provider goes last |
-| `workflowOptimizer.selected/PreferredProvider` | `COP` | `GEM-3.5-f`, `GQ`, `COP` or `LOCAL` |
+| `workflowOptimizer.selected/PreferredProvider` | `COP` | `GEM-3.5-f`, `GQ`, `CLD`, `COP` or `LOCAL` |
 | `workflowOptimizer.GEM-3-5-f API Key` | `""` | Moved to encrypted storage when set |
 | `workflowOptimizer.GQ API Key` | `""` | Moved to encrypted storage when set |
+| `workflowOptimizer.CLD API Key` | `""` | Moved to encrypted storage when set |
 | `workflowOptimizer.LOCAL API Key` | `""` | Optional; moved to encrypted storage when set |
 | `workflowOptimizer.LOCAL Endpoint` | `""` | LOCAL server address; empty uses port 11434 |
 | `workflowOptimizer.enableInlineHelper` | `true` | Enable the inline helper |
@@ -247,4 +250,4 @@ The extension sets `html.autoClosingTags` to `false` by default to avoid duplica
 
 ## Testing
 
-`npm run test:e2e` runs the end-to-end suite inside the installed VS Code (throwaway profile and workspace, other extensions disabled, providers faked by a local server). It includes three small projects full of typical beginner mistakes (`test/e2e/silly/round1–3`): every HTML, CSS, JavaScript, PHP and SQL file in them is fixed with one *fix all* and must then match `expected/`. Set `VSCODE_EXE` to use another VS Code build, `WFO_E2E_EXTENSION` to test an extracted `.vsix`, and `WFO_E2E_ONLY` to run only tests whose name contains that text.
+`npm run test:e2e` runs the end-to-end suite inside the installed VS Code (throwaway profile and workspace, other extensions disabled, providers faked by local servers, CLD included). It includes three small projects full of typical beginner mistakes (`test/e2e/silly/round1–3`): every HTML, CSS, JavaScript, PHP and SQL file in them is fixed with one *fix all* and must then match `expected/`. Set `VSCODE_EXE` to use another VS Code build, `WFO_E2E_EXTENSION` to test an extracted `.vsix`, and `WFO_E2E_ONLY` to run only tests whose name contains that text.

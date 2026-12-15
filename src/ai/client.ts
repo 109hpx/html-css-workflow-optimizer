@@ -1,3 +1,4 @@
+import Anthropic from '@anthropic-ai/sdk';
 import * as vscode from 'vscode';
 import { AiProvider, PROVIDER_LABELS, errorMessage, maskProviderText } from '../config';
 import { KeyedProvider, ProviderConfig, providerConfig, providerForKey } from './credentials';
@@ -41,11 +42,13 @@ const IDLE_TIMEOUT_MS = 60_000;
 const DEFAULTS: Record<KeyedProvider, ProviderDefaults> = {
   'gemini-3.5-flash': { endpoint: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-flash-latest', needsKey: true },
   groq: { endpoint: 'https://api.groq.com/openai/v1/chat/completions', model: 'openai/gpt-oss-120b', needsKey: true },
+  // The SDK picks the address: ANTHROPIC_BASE_URL when it is set, otherwise https://api.anthropic.com.
+  claude: { endpoint: '', model: 'claude-opus-5-5', needsKey: true },
   local: { endpoint: 'http://localhost:11434/v1/chat/completions', model: 'llama3.2', needsKey: false },
 };
 
 const SET_KEY_HINT = 'Run "Workflow Optimizer: Set API Key".';
-const LIMIT_TEXT = /RESOURCE_EXHAUSTED|quota|rate.?limit|limit (?:reached|exceeded)|exceeded your|too many requests/i;
+const LIMIT_TEXT = /RESOURCE_EXHAUSTED|quota|rate.?limit|limit (?:reached|exceeded)|exceeded your|too many requests|usage limits|credit balance/i;
 /** The provider is overloaded or briefly down ("This model is currently experiencing high demand"): worth another try. */
 const BUSY_STATUS = new Set([500, 502, 503, 504, 529]);
 const BUSY_TEXT = /overloaded|high demand|temporarily unavailable|service unavailable|try again later/i;
@@ -80,18 +83,32 @@ function parseDuration(text: string | null): number {
   return ms;
 }
 
-/** Reads the x-ratelimit-* headers GQ (and some OpenAI-compatible servers) send with every answer. */
+/** Milliseconds until an RFC 3339 time ("2026-12-15T10:00:30Z"); 0 when it is missing or past. */
+const untilTime = (text: string | null): number => Math.max(0, (Date.parse(text ?? '') || 0) - Date.now());
+
+/**
+ * Reads the rate limit headers sent with every answer: x-ratelimit-* from GQ (and some OpenAI-compatible
+ * servers), anthropic-ratelimit-* from CLD.
+ */
 function recordUsage(provider: AiProvider, headers: Headers): void {
   let percent = -1;
   let resetMs = 0;
-  for (const kind of ['requests', 'tokens']) {
-    const limit = Number(headers.get(`x-ratelimit-limit-${kind}`));
-    const remaining = headers.get(`x-ratelimit-remaining-${kind}`);
+  const limits = [
+    ...['requests', 'tokens'].map(kind => ({
+      limit: `x-ratelimit-limit-${kind}`, remaining: `x-ratelimit-remaining-${kind}`, reset: () => parseDuration(headers.get(`x-ratelimit-reset-${kind}`)),
+    })),
+    ...['requests', 'tokens', 'input-tokens', 'output-tokens'].map(kind => ({
+      limit: `anthropic-ratelimit-${kind}-limit`, remaining: `anthropic-ratelimit-${kind}-remaining`, reset: () => untilTime(headers.get(`anthropic-ratelimit-${kind}-reset`)),
+    })),
+  ];
+  for (const names of limits) {
+    const limit = Number(headers.get(names.limit));
+    const remaining = headers.get(names.remaining);
     if (!(limit > 0) || remaining === null || !Number.isFinite(Number(remaining))) continue;
     const used = (1 - Number(remaining) / limit) * 100;
     if (used > percent) {
       percent = used;
-      resetMs = parseDuration(headers.get(`x-ratelimit-reset-${kind}`));
+      resetMs = names.reset();
     }
   }
   if (percent >= 0) usage.set(provider, { percent: Math.round(percent), until: Date.now() + (resetMs || 60_000) });
@@ -276,6 +293,110 @@ async function callOpenAiCompatible(c: ProviderConfig, d: ProviderDefaults, req:
   return text.replace(/<think>[\s\S]*?<\/think>\s*/g, '');
 }
 
+/** CLD models whose refusals the API can hand to another model by itself (server-side fallback). */
+const CLAUDE_SERVER_FALLBACK = /^claude-(?:(?:fable|mythos)-5-[12]|opus-5(?:-5)?|sonnet-5-5)$/;
+/** Older CLD models that take no effort setting. */
+const CLAUDE_NO_EFFORT = /^claude-(?:haiku-4|3)/;
+/** HTTP status of an error event that arrives in the middle of a CLD stream. */
+const CLAUDE_ERROR_STATUS: Readonly<Record<string, number>> = {
+  invalid_request_error: 400,
+  authentication_error: 401,
+  billing_error: 402,
+  permission_error: 403,
+  not_found_error: 404,
+  request_too_large: 413,
+  rate_limit_error: 429,
+  api_error: 500,
+  timeout_error: 504,
+  overloaded_error: 529,
+};
+
+/** Passes a response on and feeds the watchdog with every piece of its body, ping events included. */
+function watched(res: Response, watchdog: Watchdog | undefined): Response {
+  if (!watchdog || !res.body) return res;
+  const body = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, out) {
+      watchdog.kick();
+      out.enqueue(chunk);
+    },
+  }));
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
+/**
+ * A CLD client for one request. The SDK's own retries are off: a busy answer is sent again here, the same
+ * way as for the other providers, while a usage limit goes straight back so Fallback mode can move on.
+ */
+function claudeClient(c: ProviderConfig, signal: AbortSignal, watchdog?: Watchdog): Anthropic {
+  return new Anthropic({
+    apiKey: c.apiKey,
+    baseURL: c.endpoint || undefined,
+    maxRetries: 0,
+    fetch: async (input, init) => {
+      for (let attempt = 0; ; attempt++) {
+        const res = await fetch(input, init);
+        watchdog?.kick();
+        if (res.ok) recordUsage(c.provider, res.headers);
+        if (res.ok || !BUSY_STATUS.has(res.status) || attempt >= busyRetry.delaysMs.length) return watched(res, watchdog);
+        // Busy: nothing has been received yet, so the same request can simply be sent again.
+        await res.body?.cancel().catch(() => undefined);
+        await pause(busyRetry.delaysMs[attempt], signal);
+        watchdog?.kick();
+      }
+    },
+  });
+}
+
+/** Turns an error the SDK reports for an answer from CLD into an AiError; leaves other errors as they are. */
+function claudeError(c: ProviderConfig, err: unknown): unknown {
+  if (!(err instanceof Anthropic.APIError) || err instanceof Anthropic.APIConnectionError || err instanceof Anthropic.APIUserAbortError) return err;
+  const data = err.error as any;
+  const status = err.status ?? CLAUDE_ERROR_STATUS[data?.error?.type] ?? 0;
+  return httpError(c.provider, status, err.message, data, err.headers ?? undefined);
+}
+
+async function callClaude(c: ProviderConfig, d: ProviderDefaults, req: AiRequest, signal: AbortSignal, watchdog: Watchdog): Promise<string> {
+  const label = PROVIDER_LABELS[c.provider];
+  const model = c.model || d.model;
+  // A short answer (an inline suggestion) asks for little thinking; thinking counts against max_tokens,
+  // so it still gets room to think before it answers. Sampling settings are left out: newer models reject them.
+  const short = req.maxTokens !== undefined && req.maxTokens < 1024;
+  const stream = claudeClient(c, signal, watchdog).beta.messages.stream({
+    model,
+    max_tokens: short ? 8000 : 64000,
+    system: req.system,
+    messages: [{ role: 'user', content: req.user }],
+    ...(CLAUDE_NO_EFFORT.test(model) ? {} : { output_config: { effort: short ? 'low' : 'medium' } }),
+    // When the model declines, the API itself asks the model it recommends for that kind of request.
+    ...(CLAUDE_SERVER_FALLBACK.test(model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
+  }, { signal });
+  let chars = 0;
+  stream.on('text', delta => {
+    chars += delta.length;
+    req.onText?.(chars);
+  });
+  let message: Anthropic.Beta.BetaMessage;
+  try {
+    message = await stream.finalMessage();
+  } catch (err) {
+    throw claudeError(c, err);
+  }
+  if (message.stop_reason === 'refusal') {
+    const category = message.stop_details?.category;
+    throw new AiError(`${label} declined this request${category ? ` (${category})` : ''}. Rephrase it, select different code, or choose another provider.`);
+  }
+  // After a server-side fallback, only the answer of the model that took over counts.
+  const lastSwitch = message.content.map(b => b.type).lastIndexOf('fallback');
+  const text = message.content
+    .slice(lastSwitch + 1)
+    .map(b => (b.type === 'text' ? b.text : ''))
+    .join('');
+  if (!text.trim() && message.stop_reason === 'max_tokens') {
+    throw new AiError(`${label} returned no answer: it stopped with "max_tokens". Select less code or lower Context Limit in the settings.`);
+  }
+  return text;
+}
+
 async function getJson(c: ProviderConfig, url: string, headers: Record<string, string>, token: vscode.CancellationToken): Promise<any> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
@@ -320,6 +441,7 @@ export async function listModels(token: vscode.CancellationToken, provider: AiPr
   if (provider === 'copilot') return [...new Set((await copilotModels()).map(m => m.family))].sort();
   const d = DEFAULTS[provider];
   assertKey(c, d);
+  if (provider === 'claude') return listClaudeModels(c, token);
   if (provider === 'gemini-3.5-flash') {
     const data = await getJson(c, `${endpointOf(c, d).replace(/\/+$/, '')}/models?pageSize=1000`, { 'x-goog-api-key': c.apiKey }, token);
     return (data?.models ?? [])
@@ -333,6 +455,27 @@ export async function listModels(token: vscode.CancellationToken, provider: AiPr
     .filter((m: any) => m.active !== false && !/whisper|tts|orpheus|guard|embed/i.test(String(m.id)))
     .map((m: any) => String(m.id))
     .sort();
+}
+
+async function listClaudeModels(c: ProviderConfig, token: vscode.CancellationToken): Promise<string[]> {
+  const label = PROVIDER_LABELS[c.provider];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  const onCancel = token.onCancellationRequested(() => controller.abort());
+  try {
+    const ids: string[] = [];
+    // Iterating the page fetches the following pages too.
+    for await (const m of claudeClient(c, controller.signal).models.list({ limit: 1000 }, { signal: controller.signal })) ids.push(m.id);
+    return ids.sort();
+  } catch (err) {
+    if (token.isCancellationRequested) throw new vscode.CancellationError();
+    const mapped = claudeError(c, err);
+    if (mapped instanceof AiError) throw mapped;
+    throw new AiError(`Could not list ${label} models: ${maskProviderText(errorMessage(err), label)}`);
+  } finally {
+    clearTimeout(timer);
+    onCancel.dispose();
+  }
 }
 
 export const defaultModel = (provider: AiProvider): string => (provider === 'copilot' ? 'auto' : DEFAULTS[provider].model);
@@ -377,7 +520,7 @@ export async function complete(req: AiRequest, token: vscode.CancellationToken, 
   const watchdog = new Watchdog(() => controller.abort(), FIRST_DATA_TIMEOUT_MS, IDLE_TIMEOUT_MS);
   const onCancel = token.onCancellationRequested(() => controller.abort());
   try {
-    const call = provider === 'gemini-3.5-flash' ? callGemini : callOpenAiCompatible;
+    const call = provider === 'gemini-3.5-flash' ? callGemini : provider === 'claude' ? callClaude : callOpenAiCompatible;
     return stripFences(await call(c, d, req, controller.signal, watchdog));
   } catch (err) {
     if (token.isCancellationRequested) throw new vscode.CancellationError();

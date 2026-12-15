@@ -1,12 +1,13 @@
 import * as vscode from 'vscode';
 
 /** Internal provider ids, used in secret and state names. Users only ever see PROVIDER_LABELS. */
-export type AiProvider = 'gemini-3.5-flash' | 'groq' | 'copilot' | 'local';
+export type AiProvider = 'gemini-3.5-flash' | 'groq' | 'claude' | 'copilot' | 'local';
 export type EnhancerMode = 'Select' | 'Hybrid' | 'Fallback';
 
 export const PROVIDER_LABELS: Readonly<Record<AiProvider, string>> = {
   'gemini-3.5-flash': 'GEM-3.5-f',
   groq: 'GQ',
+  claude: 'CLD',
   copilot: 'COP',
   local: 'LOCAL',
 };
@@ -141,6 +142,7 @@ export function maskProviderText(text: string, label?: string): string {
   function mask(lower: string): string {
     if (/gemini|google|generativelanguage/.test(lower)) return label ?? 'GEM-3.5-f';
     if (/groq/.test(lower)) return label ?? 'GQ';
+    if (/anthropic|claude/.test(lower)) return label ?? 'CLD';
     if (/copilot|github/.test(lower)) return label ?? 'COP';
     return label ?? 'the provider';
   }

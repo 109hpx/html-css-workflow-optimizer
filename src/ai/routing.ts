@@ -4,7 +4,7 @@ import { AiError, AiRequest, complete, copilotAvailable, providerReady, reported
 import { globalState, providerConfig } from './credentials';
 
 /** Fallback mode: COP first, then the next provider whenever one reports that its usage limit is reached. */
-export const FALLBACK_CHAIN: readonly AiProvider[] = ['copilot', 'gemini-3.5-flash', 'groq'];
+export const FALLBACK_CHAIN: readonly AiProvider[] = ['copilot', 'gemini-3.5-flash', 'groq', 'claude'];
 /** How long a provider that hit its limit is tried last, when it did not say when the limit lifts. */
 const LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
 const LIMITS_STATE_KEY = 'workflowOptimizer.limitReachedUntil';
