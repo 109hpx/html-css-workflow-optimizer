@@ -4,6 +4,7 @@ import { complete, providerReady } from './client';
 import { providerConfig } from './credentials';
 import { inlineProvider } from './routing';
 import { isExamActive } from '../exam/examMode';
+import { recordError } from '../errorReport';
 
 const PREFIX_CHARS = 3000;
 const SUFFIX_CHARS = 800;
@@ -76,6 +77,7 @@ export class InlineHelper implements vscode.InlineCompletionItemProvider {
       if (!text.trim()) return undefined;
       return [new vscode.InlineCompletionItem(chosen + text, selected?.range ?? new vscode.Range(pos, pos))];
     } catch (err) {
+      if (!(err instanceof vscode.CancellationError)) recordError('Inline helper', err, doc);
       if (manual && !(err instanceof vscode.CancellationError)) {
         vscode.window.setStatusBarMessage(`Workflow Optimizer: ${errorMessage(err)}`, 5000);
       }

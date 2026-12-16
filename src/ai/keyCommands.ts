@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { PROVIDER_LABELS, errorMessage, setProvider, settings } from '../config';
 import { listModels } from './client';
 import { KEYED_PROVIDERS, KeyedProvider, providerForKey, setKeyField, storeKey, storedKey } from './credentials';
+import { recordError } from '../errorReport';
 
 async function pickProvider(title: string, onlyWithKey: boolean): Promise<KeyedProvider | undefined> {
   const preferred = settings().provider;
@@ -36,6 +37,7 @@ export async function verifyKey(provider: KeyedProvider): Promise<void> {
     if (choice) await setProvider(provider);
   } catch (err) {
     if (!(err instanceof vscode.CancellationError)) {
+      recordError('API key check', err);
       void vscode.window.showWarningMessage(`${label} API key saved to encrypted storage, but verification failed: ${errorMessage(err)}`);
     }
   }

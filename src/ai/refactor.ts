@@ -10,6 +10,7 @@ import { InlinePreview, normalizeEol } from './inlinePreview';
 import { buildContext } from './projectContext';
 import { completeForEnhancer } from './routing';
 import { EXAM_AI_OFF, isExamActive } from '../exam/examMode';
+import { SEND_REPORT, recordError, reportButton, sendReport } from '../errorReport';
 
 const PHP_RULES = [
   'In PHP files keep every <?php … ?> block complete and valid, and keep HTML outside PHP blocks unless it is printed with echo.',
@@ -89,6 +90,7 @@ function userMessage(req: EnhanceRequest, context: string, rejected?: string): s
 async function requestAnswer(req: EnhanceRequest, rejected?: string): Promise<{ answer: EnhancerAnswer; raw: string } | undefined> {
   for (;;) {
     let failure: string;
+    let cause: unknown;
     let fix: (typeof FIX_ACTIONS)[keyof typeof FIX_ACTIONS] | undefined;
     try {
       const s = settings(req.doc);
@@ -117,15 +119,20 @@ async function requestAnswer(req: EnhanceRequest, rejected?: string): Promise<{ 
       const parsed = parseAnswer(answer.text);
       if (parsed.selection !== undefined || parsed.files.length) return { answer: parsed, raw: answer.text };
       failure = 'Workflow Enhancer received an empty response.';
+      cause = failure;
     } catch (err) {
       if (err instanceof vscode.CancellationError) return undefined;
       failure = `Workflow Enhancer failed: ${errorMessage(err)}`;
+      cause = err;
       if (err instanceof AiError && err.fix) fix = FIX_ACTIONS[err.fix];
     }
 
-    const choice = await vscode.window.showErrorMessage(failure, 'Retry', ...(fix ? [fix.label] : []));
+    const entry = recordError('Workflow Enhancer', cause, req.doc);
+    // A suggested fix (Set API Key, Select Model) is a settings problem, not one for the author.
+    const choice = await vscode.window.showErrorMessage(failure, 'Retry', ...(fix ? [fix.label] : reportButton()));
     if (choice === 'Retry') continue;
     if (fix && choice === fix.label) void vscode.commands.executeCommand(fix.command);
+    if (choice === SEND_REPORT) void sendReport(entry);
     return undefined;
   }
 }

@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { errorMessage, guardedEdit, indentUnit, isApplyingEdit, isEnabled, isPageFile } from '../config';
+import { recordError } from '../errorReport';
 import {
   AttrValue, CSS_IDENT_SOURCE, attrOf, collectClasses, collectIds, cssSelectorClasses, escapeRegExp, isCssIdent, markupAttr, maskNonMarkup,
   stripCssComments,
@@ -144,7 +145,10 @@ export class CssSync implements vscode.Disposable {
     if (full) this.cancel(doc);
     this.queue = this.queue
       .then(() => this.sync(doc, full))
-      .catch(err => this.log.error(`CSS sync failed for ${doc.uri.toString(true)}: ${errorMessage(err)}`));
+      .catch(err => {
+        recordError('CSS sync', err, doc);
+        this.log.error(`CSS sync failed for ${doc.uri.toString(true)}: ${errorMessage(err)}`);
+      });
     return this.queue;
   }
 
@@ -217,7 +221,10 @@ export class CssSync implements vscode.Disposable {
         edit.insert(doc.uri, insertion.at, insertion.text);
         if ((await guardedEdit(() => vscode.workspace.applyEdit(edit))) && !wasDirty) await doc.save();
       })
-      .then(undefined, err => this.log.error(`Adding the stylesheet link failed: ${errorMessage(err)}`));
+      .then(undefined, err => {
+        recordError('Adding the stylesheet link', err, doc);
+        this.log.error(`Adding the stylesheet link failed: ${errorMessage(err)}`);
+      });
   }
 
   private async reportOrphans(doc: vscode.TextDocument, cssUri: vscode.Uri, css: string): Promise<void> {

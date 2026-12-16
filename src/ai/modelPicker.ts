@@ -3,6 +3,7 @@ import { AiProvider, PROVIDERS, PROVIDER_LABELS, errorMessage, isEnabled, maskMo
 import { defaultModel, listModels } from './client';
 import { storeModel, storedModel } from './credentials';
 import { enhancerChain } from './routing';
+import { SEND_REPORT, recordError, reportButton, sendReport } from '../errorReport';
 
 /** Remembers one model per provider; the provider Workflow Enhancer uses first is offered first. */
 export async function selectModelCommand(): Promise<void> {
@@ -27,7 +28,11 @@ export async function selectModelCommand(): Promise<void> {
       (_p, token) => listModels(token, provider),
     );
   } catch (err) {
-    if (!(err instanceof vscode.CancellationError)) void vscode.window.showErrorMessage(`Could not load models: ${errorMessage(err)}`);
+    if (!(err instanceof vscode.CancellationError)) {
+      const entry = recordError('Select Model', err);
+      void vscode.window.showErrorMessage(`Could not load models: ${errorMessage(err)}`, ...reportButton())
+        .then(choice => (choice === SEND_REPORT ? sendReport(entry) : undefined));
+    }
     return;
   }
   if (!models.length) {

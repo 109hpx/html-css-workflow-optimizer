@@ -5,6 +5,7 @@ import { storedKey } from './ai/credentials';
 import { allowedFolder, folderAccessCommand, folderName, onDidChangeFolderAccess } from './ai/folderAccess';
 import { FALLBACK_CHAIN, fallbackStatus, inlineProvider } from './ai/routing';
 import { EXAM_AI_OFF, isExamActive, onDidChangeExam } from './exam/examMode';
+import { reportsEnabled } from './errorReport';
 
 const DIMMED = new vscode.ThemeColor('disabledForeground');
 
@@ -147,6 +148,9 @@ async function enhancerItems(): Promise<MenuItem[]> {
     },
     separator('Settings'),
     { label: '$(key) Set API Key…', open: () => vscode.commands.executeCommand('workflowOptimizer.setApiKey'), close: true },
+    ...(reportsEnabled()
+      ? [{ label: '$(report) Send Error Report…', description: 'to the author, after you see it', open: () => vscode.commands.executeCommand('workflowOptimizer.sendErrorReport'), close: true }]
+      : []),
   ];
 }
 

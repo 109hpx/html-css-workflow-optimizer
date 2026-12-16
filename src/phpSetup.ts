@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { errorMessage, isEnabled } from './config';
+import { isEnabled } from './config';
+import { logFailure } from './errorReport';
 
 /** Where PHP is usually installed when it is not on PATH (XAMPP does not add itself to PATH). */
 export const PHP_LOCATIONS = process.platform === 'win32'
@@ -48,6 +49,6 @@ export class PhpSetup implements vscode.Disposable {
         await vscode.workspace.getConfiguration('php.validate').update('executablePath', found, vscode.ConfigurationTarget.Global);
         void vscode.window.showInformationMessage(`PHP files are now checked with ${found}.`);
       })
-      .then(undefined, err => this.log.error(`PHP setup failed: ${errorMessage(err)}`));
+      .then(undefined, err => logFailure(this.log, 'PHP setup', err));
   }
 }

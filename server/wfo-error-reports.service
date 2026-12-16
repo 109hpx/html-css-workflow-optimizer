@@ -1,0 +1,23 @@
+# systemd service for the error report server (Linux).
+# Install: copy error-report-server.js to /opt/wfo-reports/ and this file to /etc/systemd/system/, then
+#   sudo systemctl daemon-reload && sudo systemctl enable --now wfo-error-reports
+# Reports are saved in /var/lib/wfo-reports.
+[Unit]
+Description=HTML & CSS Workflow Optimizer error report server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/env node /opt/wfo-reports/error-report-server.js
+Environment=PORT=8787 HOST=127.0.0.1 REPORTS_DIR=/var/lib/wfo-reports
+DynamicUser=yes
+StateDirectory=wfo-reports
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

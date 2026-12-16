@@ -3,6 +3,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const path = require('path');
 const vscode = require('vscode');
 
@@ -1251,6 +1252,67 @@ test('CLD: clearing "CLD API Key" deletes the stored key; Workflow Enhancer then
   }
 });
 
+// ---------- Error reports, sent to the real report server (server/error-report-server.js) on this computer ----------
+
+const { createReportServer } = require('../../server/error-report-server.js');
+const reportsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wfo-reports-'));
+const reportServer = createReportServer({ dir: reportsDir });
+const savedReports = () => fs.readdirSync(reportsDir).filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(fs.readFileSync(path.join(reportsDir, f), 'utf8')));
+const previewOpen = () => vscode.window.tabGroups.all.some(g => g.tabs.some(t => t.input instanceof vscode.TabInputText && t.input.uri.scheme === 'workflow-optimizer-report'));
+
+test('Error reports: a Workflow Enhancer error is sent only after the preview and Send, without keys, e-mail or user name', async () => {
+  const home = os.homedir();
+  const fakeKey = `gsk_${'z'.repeat(32)}`;
+  await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
+  requests.length = 0;
+  replies.push({ status: 400, body: { error: { message: `bad request from local e2e: ${path.join(home, 'projekt', 'a.css')} mail someone@example.com key ${fakeKey}` } } });
+  const ed = await open('report.css', '.a{float:left}\n.b{}\n');
+  await enhance(ed, async () => {
+    await afterRequest(1);
+    await vscode.commands.executeCommand('notifications.clearAll'); // the error message (Retry / Send Report)
+  });
+
+  // Cancel: nothing is sent.
+  let done = vscode.commands.executeCommand('workflowOptimizer.sendErrorReport');
+  await sleep(700);
+  await acceptItem(); // the newest error: Workflow Enhancer
+  await sleep(500);
+  await acceptItem(); // no description
+  await waitFor(previewOpen, 'report preview');
+  await sleep(300);
+  await vscode.commands.executeCommand('notifications.clearAll'); // closes "Send this error report…?" without Send
+  await done;
+  await waitFor(() => !previewOpen(), 'preview closed');
+  assert.strictEqual(savedReports().length, 0, 'nothing sent without Send');
+
+  // Send: the server saves exactly what the preview showed.
+  done = vscode.commands.executeCommand('workflowOptimizer.sendErrorReport');
+  await sleep(700);
+  await acceptItem();
+  await sleep(500);
+  await acceptItem();
+  await waitFor(previewOpen, 'report preview');
+  const shown = JSON.parse(vscode.window.activeTextEditor.document.getText());
+  await sleep(300);
+  await acceptPrimary(); // Send
+  await done;
+  await waitFor(() => savedReports().length === 1, 'report saved by the server');
+  await waitFor(() => !previewOpen(), 'preview closed');
+  const { id, report } = savedReports()[0];
+  assert.match(id, /^[0-9a-f]{10}$/);
+  assert.deepStrictEqual(report, shown, 'the server got what the preview showed');
+  assert.strictEqual(report.feature, 'Workflow Enhancer');
+  assert.strictEqual(report.extension, vscode.extensions.getExtension('workflow-optimizer.html-css-workflow-optimizer').packageJSON.version);
+  assert.strictEqual(report.vscode, vscode.version);
+  assert.deepStrictEqual(report.details, { enhancerMode: 'Select', provider: 'LOCAL', fileType: 'css' });
+  assert.match(report.error, /bad request from local e2e/);
+  assert.ok(report.error.includes(`~${path.sep}projekt`), report.error);
+  assert.ok(report.error.includes('[email]') && report.error.includes('[key]'), report.error);
+  for (const secret of [home, 'someone@example.com', fakeKey]) assert.ok(!JSON.stringify(report).includes(secret), `${secret} leaked`);
+  assert.ok(!('description' in report));
+  assert.ok(!JSON.stringify(report).includes('float:left'), 'no code');
+});
+
 // ---------- Exam practice ----------
 
 
@@ -1302,6 +1364,9 @@ exports.run = async function run() {
   };
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   await new Promise(r => claudeServer.listen(0, '127.0.0.1', r));
+  await new Promise(r => reportServer.listen(0, '127.0.0.1', r));
+  // Send Report goes to the report server above, never to the real one.
+  process.env.WFO_ERROR_REPORT_URL = `http://127.0.0.1:${reportServer.address().port}/report`;
   // The CLD client (Anthropic SDK) sends its requests here, never to the real service.
   process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${claudeServer.address().port}`;
   // Everything below talks to the fake server only: Select mode with LOCAL.
@@ -1327,6 +1392,8 @@ exports.run = async function run() {
   }
   server.close();
   claudeServer.close();
+  reportServer.close();
+  fs.rmSync(reportsDir, { recursive: true, force: true });
   say(`\n${tests.length - failed}/${tests.length} passed`);
   if (failed) throw new Error(`${failed} end-to-end test(s) failed`);
 };

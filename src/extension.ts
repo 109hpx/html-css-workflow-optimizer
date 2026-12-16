@@ -7,7 +7,7 @@ import { KeyFieldSync, initCredentials } from './ai/credentials';
 import { registerProposalProvider } from './ai/fileChanges';
 import { disposeFolderAccess, folderAccessCommand, revokeFolder } from './ai/folderAccess';
 import { clearApiKeyCommand, setApiKeyCommand, verifyKey } from './ai/keyCommands';
-import { errorMessage, isEnabled, isMarkupLanguage, isPageFile } from './config';
+import { isEnabled, isMarkupLanguage, isPageFile } from './config';
 import { PageCheck } from './check/pageCheck';
 import { ExamMode } from './exam/examMode';
 import { generateHtmlCommand, generateListCommand, generatePageLayoutCommand, generateTableCommand } from './html/generators';
@@ -17,6 +17,7 @@ import { StatementTemplates } from './js/statementTemplates';
 import { PhpSetup } from './phpSetup';
 import { migrateSettings } from './migrate';
 import { showShortcutsCommand } from './help';
+import { initErrorReports, logFailure } from './errorReport';
 import { StatusBar, enhancerMenuCommand, inlineHelperMenuCommand } from './statusBar';
 import { CssCompletionProvider, HtmlCompletionProvider, TemplateOnEnter } from './html/completion';
 import { TagEditor } from './html/tagEditing';
@@ -31,6 +32,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     initCredentials(context),
     log,
+    initErrorReports(context),
     new ExamMode(context.globalState),
     cssSync,
     new TagEditor(),
@@ -63,7 +65,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const edits = computeScaffoldEdits(e.document);
         if (edits.length) e.waitUntil(Promise.resolve(edits));
       } catch (err) {
-        log.error(`DOM scaffolding failed: ${errorMessage(err)}`);
+        logFailure(log, 'DOM scaffolding', err);
       }
     }),
     vscode.commands.registerCommand('workflowOptimizer.enhanceSelection', enhanceSelectionCommand),
@@ -100,7 +102,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
   );
 
-  void migrateSettings().catch(err => log.error(`Settings migration failed: ${errorMessage(err)}`));
+  void migrateSettings().catch(err => logFailure(log, 'Settings migration', err));
 }
 
 export function deactivate(): void {}

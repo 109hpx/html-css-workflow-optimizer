@@ -150,6 +150,7 @@ Lightweight productivity extension that removes repetitive HTML/CSS boilerplate 
 - **Project files and attachments** – with folder access, Workflow Enhancer reads the files in that folder, creates new CSS and JavaScript files and updates existing ones; all changes are reviewed before anything is written. PDF and text files can be attached as extra context. See [Files and context](#files-and-context).
 - **PHP pages** – templates, tag snippets, smart tagging, CSS sync, DOM scaffolding and the inline helper also work in `.php` files, in the HTML outside `<?php … ?>`. See [PHP pages](#php-pages).
 - **Inline helper** – optional inline suggestions (`AUTO` or `MANUAL`), also while the suggestion list is open. It has its own switch and works whether or not Workflow Enhancer is enabled.
+- **Error reports** – when Workflow Enhancer or another feature fails, **Send Report** (or **Workflow Optimizer: Send Error Report…**) sends the error to the extension's author, only after you have seen the whole report. See [Error reports](#error-reports).
 - **Status bar** – `$(remote-explorer)` opens the Workflow Enhancer menu (status, mode, provider, folder access, attachments, API key); `$(code)` opens the Inline Helper menu (enable, trigger mode, delay). Toggles change in place.
 
 ## Keyboard shortcuts
@@ -247,6 +248,22 @@ Clearing a field, or **Workflow Optimizer: Remove API Key**, deletes the stored 
 | `workflowOptimizer.enablePhpSqlTemplates` | `true` | mysqli templates, SQL templates, and table / column suggestions from `.sql` files |
 
 The extension sets `html.autoClosingTags` to `false` by default to avoid duplicate closing tags.
+
+## Error reports
+
+Nothing is sent unless you choose to. When Workflow Enhancer fails without a fix to suggest (such as **Set API Key**), or the model list cannot be loaded, the error message has a **Send Report** button. **Workflow Optimizer: Send Error Report…**, also in the Workflow Enhancer menu, lists the last 10 errors, including those from inline suggestions, CSS sync and the API key check. It can also send a description of a problem without an error.
+
+Before anything is sent you can type what you were doing (optional). The full report then opens in a read-only editor, and you choose **Send** or **Cancel**.
+
+A report holds:
+- the extension, VS Code and OS versions, and the VS Code display language;
+- the feature, the error message and when it happened;
+- the Enhancer mode, the provider label and the file type (for example `css`);
+- your description.
+
+It never holds code, file contents or file names beyond what an error message itself says. Stored API keys, other key-like text, e-mail addresses and the user name in paths are removed first. If the report server cannot be reached, **Copy Report** puts the report on the clipboard instead.
+
+The report server is `server/error-report-server.js`; `server/README.md` in the repository explains how to run it. Builds without a server address (`errorReportUrl` in `package.json`) show no **Send Report** button.
 
 ## Testing
 

@@ -2,7 +2,7 @@
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
   "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript templates, suggestions and checks, a code check with quick fixes for HTML, CSS, JavaScript, PHP and SQL (Ctrl+. fixes a whole file), PHP and SQL templates with table and column suggestions, HTML generators (tables, lists, page layouts), an exam practice mode, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -28,6 +28,7 @@
     "onStartupFinished"
   ],
   "main": "./out/extension.js",
+  "errorReportUrl": "",
   "contributes": {
     "commands": [
       {
@@ -128,6 +129,11 @@
       {
         "command": "workflowOptimizer.generatePageLayout",
         "title": "Generate Page Layout…",
+        "category": "Workflow Optimizer"
+      },
+      {
+        "command": "workflowOptimizer.sendErrorReport",
+        "title": "Send Error Report…",
         "category": "Workflow Optimizer"
       }
     ],
@@ -333,6 +339,10 @@
         {
           "command": "workflowOptimizer.generatePageLayout",
           "when": "editorLangId =~ /^(html|php)$/"
+        },
+        {
+          "command": "workflowOptimizer.sendErrorReport",
+          "when": "workflowOptimizer.reportsEnabled"
         }
       ],
       "editor/context": [
