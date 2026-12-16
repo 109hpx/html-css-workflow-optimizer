@@ -27,7 +27,14 @@ Start-ScheduledTask -TaskName 'WFO error reports'
 
 Check it with `curl.exe http://127.0.0.1:8787/health`. If the check fails, look at `(Get-ScheduledTaskInfo 'WFO error reports').LastTaskResult`.
 
-**Linux.** Copy the script to `/opt/wfo-reports/` and `wfo-error-reports.service` to `/etc/systemd/system/`, then run `sudo systemctl daemon-reload && sudo systemctl enable --now wfo-error-reports`. The reports go to `/var/lib/wfo-reports`.
+**Ubuntu, Debian, Lubuntu, Linux Mint, Raspberry Pi OS.** Copy `error-report-server.js`, `wfo-error-reports.service` and `setup-linux.sh` into one folder, then run `sudo bash setup-linux.sh`. It does steps 1–3 for you:
+- installs Node.js (and curl) when they are missing;
+- installs the server as the `wfo-error-reports` systemd service;
+- installs Tailscale and turns on Funnel.
+
+Run it again after updating the server file. `sudo wfo-reports` shows the newest reports. They are saved in `/var/lib/wfo-reports`.
+
+**Other Linux with systemd.** Copy the script to `/opt/wfo-reports/` and `wfo-error-reports.service` to `/etc/systemd/system/`, then run `sudo systemctl daemon-reload && sudo systemctl enable --now wfo-error-reports`.
 
 ## 3. Make it reachable with Tailscale Funnel
 

@@ -28,7 +28,7 @@
     "onStartupFinished"
   ],
   "main": "./out/extension.js",
-  "errorReportUrl": "",
+  "errorReportUrl": "https://mcserwer-invalid.tail5aeb98.ts.net/report",
   "contributes": {
     "commands": [
       {
