@@ -546,6 +546,7 @@ test('JS check: a .js file is checked against the page that loads it; fixes and 
   await waitProblems(page, 'handler-missing', 'onclick without a function');
   await runFix(page, 'handler-missing', 'Create function oblicz() in skrypt.js');
   await waitFor(() => vscode.window.activeTextEditor.document.fileName.endsWith('skrypt.js') && js.document.getText().includes('function oblicz()'), 'function added to skrypt.js');
+  await sleep(300); // the cursor is placed in the body a moment after the text appears
   await typeChars('pokaz();');
   await expectText(js, "let a = Number(document.getElementById('liczba1').value) + Number(document.getElementById('liczba2').value);\ndocument.getElementById('wynik').innerHTML = a;\n\nfunction oblicz() {\n    pokaz();\n}\n", 'function body typed');
   await waitProblems(page, '', 'page sees the new function');
