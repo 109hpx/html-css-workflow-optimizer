@@ -2,7 +2,7 @@
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
   "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript templates, suggestions and checks, a code check with quick fixes for HTML, CSS, JavaScript, PHP and SQL (Ctrl+. fixes a whole file), PHP and SQL templates with table and column suggestions, HTML generators (tables, lists, page layouts), an exam practice mode, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -189,6 +189,20 @@
           "default": "Hybrid",
           "order": 2,
           "description": "Choose which provider does Workflow Enhancer and which does inline suggestions."
+        },
+        "workflowOptimizer.enhancerApply": {
+          "type": "string",
+          "enum": [
+            "Automatic",
+            "Preview first"
+          ],
+          "enumDescriptions": [
+            "The answer is written into the code while it arrives. Afterwards Undo puts the original code back and Redo asks again; Ctrl+Z also restores the original.",
+            "Workflow Enhancer waits for the whole answer, Preview shows it in the code, and Apply keeps it."
+          ],
+          "default": "Automatic",
+          "order": 2,
+          "description": "How Workflow Enhancer puts its answer into the code."
         },
         "workflowOptimizer.fallbackThreshold": {
           "type": "number",

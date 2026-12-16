@@ -149,11 +149,11 @@ test('settings: 0.5.0 provider, endpoint and plain-text key were moved on startu
   });
 });
 
-test('settings: new defaults (Enhancer off, Hybrid, COP, threshold 75)', async () => {
+test('settings: new defaults (Enhancer off, Hybrid, Automatic, COP, threshold 75)', async () => {
   const d = key => cfg().inspect(key)?.defaultValue;
   assert.deepStrictEqual(
-    ['enable', 'enableEnhancer', 'enhancerMode', 'fallbackThreshold', 'selected/PreferredProvider', 'enableInlineHelper', 'inlineTriggerMode', 'inlineDelayMs'].map(d),
-    [true, false, 'Hybrid', 75, 'COP', true, 'AUTO', 700],
+    ['enable', 'enableEnhancer', 'enhancerMode', 'enhancerApply', 'fallbackThreshold', 'selected/PreferredProvider', 'enableInlineHelper', 'inlineTriggerMode', 'inlineDelayMs'].map(d),
+    [true, false, 'Hybrid', 'Automatic', 75, 'COP', true, 'AUTO', 700],
   );
 });
 
@@ -583,6 +583,7 @@ test('JS: "switch(" alone on a line inserts switch with case and default', async
   const ed = await open('tpl-switch.js', '');
   await typeChars('switch(');
   await waitFor(() => ed.document.getText().includes('default:'), 'switch template');
+  await sleep(300); // the snippet's first field is selected a moment after the text appears
   await typeChars('ocena');
   await nextField();
   await typeChars('5');
@@ -863,19 +864,86 @@ async function afterRequest(n) {
   await sleep(500);
 }
 
-test('Workflow Enhancer: Preview shows the code in the editor, Apply keeps it', async () => {
+/** Waits until the answer is in the editor, then closes "Workflow Enhancer changed the code." (the code stays). */
+async function whenWritten(ed, text, what) {
+  await waitFor(() => ed.document.getText() === text, what, 10000);
+  await sleep(400);
+  await vscode.commands.executeCommand('notifications.clearAll');
+}
+
+test('Workflow Enhancer, Preview first: Preview shows the code in the editor, Apply keeps it', async () => {
+  await set('enhancerApply', 'Preview first');
+  try {
+    requests.length = 0;
+    replies.push('.a{display:flex}');
+    const ed = await open('enh.css', '.a{float:left}\n.b{}\n');
+    await enhance(ed, async () => {
+      await afterRequest(1);
+      assert.strictEqual(ed.document.getText(), '.a{float:left}\n.b{}\n', 'nothing written before Preview');
+      await acceptPrimary(); // Preview
+      await waitFor(() => ed.document.getText() === '.a{display:flex}\n.b{}\n', 'preview in the editor');
+      await sleep(400);
+      await acceptPrimary(); // Apply
+    });
+    assert.strictEqual(ed.document.getText(), '.a{display:flex}\n.b{}\n');
+    assert.ok(requests[0].messages[1].content.includes('Instruction: use flexbox'));
+  } finally {
+    await set('enhancerApply', undefined);
+  }
+});
+
+test('Workflow Enhancer, Automatic: the answer is written into the code as it arrives; one Ctrl+Z restores the original', async () => {
+  assert.strictEqual(cfg().get('enhancerApply'), 'Automatic', 'the default');
+  requests.length = 0;
+  const before = streamsDone;
+  replies.push({ stream: ['.a{', 'display:', 'flex;', 'gap:8px', '}'], delayMs: 700 });
+  const ed = await open('stream.css', '.a{float:left}\n.b{}\n');
+  const seenWhileStreaming = [];
+  await enhance(ed, async () => {
+    await waitFor(() => {
+      if (streamsDone === before) seenWhileStreaming.push(ed.document.getText());
+      return streamsDone > before;
+    }, 'the whole stream', 12000);
+    await whenWritten(ed, '.a{display:flex;gap:8px}\n.b{}\n', 'the whole answer in the editor');
+  });
+  assert.ok(seenWhileStreaming.some(t => t === '.a{display:\n.b{}\n'), `part of the answer was in the code before it ended: ${JSON.stringify([...new Set(seenWhileStreaming)])}`);
+  assert.strictEqual(requests[0].stream, true);
+  await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+  await vscode.commands.executeCommand('undo');
+  await waitFor(() => ed.document.getText() === '.a{float:left}\n.b{}\n', 'one Ctrl+Z restores the original');
+  await vscode.commands.executeCommand('redo');
+  await waitFor(() => ed.document.getText() === '.a{display:flex;gap:8px}\n.b{}\n', 'Ctrl+Y brings the answer back');
+  // What the user types next is a step of its own.
+  ed.selection = new vscode.Selection(2, 0, 2, 0);
+  await typeText('x');
+  await waitFor(() => ed.document.getText().endsWith('.b{}\nx'), 'typed');
+  await vscode.commands.executeCommand('undo');
+  await waitFor(() => ed.document.getText() === '.a{display:flex;gap:8px}\n.b{}\n', 'Ctrl+Z undoes only the typing');
+});
+
+test('Workflow Enhancer, Automatic: Undo in the notification puts the original code back', async () => {
   requests.length = 0;
   replies.push('.a{display:flex}');
-  const ed = await open('enh.css', '.a{float:left}\n.b{}\n');
+  const ed = await open('undo.css', '.a{float:left}\n.b{}\n');
   await enhance(ed, async () => {
-    await afterRequest(1);
-    await acceptPrimary(); // Preview
-    await waitFor(() => ed.document.getText() === '.a{display:flex}\n.b{}\n', 'preview in the editor');
-    await sleep(400);
-    await acceptPrimary(); // Apply
+    await waitFor(() => ed.document.getText() === '.a{display:flex}\n.b{}\n', 'the answer in the editor', 10000);
+    await sleep(500);
+    await acceptPrimary(); // Undo
   });
-  assert.strictEqual(ed.document.getText(), '.a{display:flex}\n.b{}\n');
-  assert.ok(requests[0].messages[1].content.includes('Instruction: use flexbox'));
+  await waitFor(() => ed.document.getText() === '.a{float:left}\n.b{}\n', 'original back');
+});
+
+test('Workflow Enhancer, Automatic: Cancel while the answer arrives puts the original code back', async () => {
+  requests.length = 0;
+  replies.push({ stream: ['.a{', 'display:', 'grid;', 'gap:1px', '}'], delayMs: 1500 });
+  const ed = await open('cancel.css', '.a{float:left}\n.b{}\n');
+  await enhance(ed, async () => {
+    await waitFor(() => ed.document.getText().startsWith('.a{display:'), 'part of the answer in the code', 10000);
+    await acceptPrimary(); // Cancel in the progress notification
+  });
+  await waitFor(() => ed.document.getText() === '.a{float:left}\n.b{}\n', 'original back after Cancel', 8000);
+  await sleep(2500); // the rest of the stream must not be written
+  assert.strictEqual(ed.document.getText(), '.a{float:left}\n.b{}\n');
 });
 
 test('Workflow Enhancer: a provider that is briefly overloaded (HTTP 503) is asked again by itself', async () => {
@@ -884,12 +952,8 @@ test('Workflow Enhancer: a provider that is briefly overloaded (HTTP 503) is ask
   const ed = await open('busy.css', '.a{float:left}\n.b{}\n');
   await enhance(ed, async () => {
     await afterRequest(2);
-    await acceptPrimary(); // Preview: no error was shown in between
-    await waitFor(() => ed.document.getText().startsWith('.a{display:grid}'), 'preview after the automatic retry');
-    await sleep(400);
-    await acceptPrimary(); // Apply
+    await whenWritten(ed, '.a{display:grid}\n.b{}\n', 'the answer after the automatic retry, with no error in between');
   });
-  assert.strictEqual(ed.document.getText(), '.a{display:grid}\n.b{}\n');
   assert.deepStrictEqual(requests[0], requests[1]);
 });
 
@@ -899,32 +963,12 @@ test('Workflow Enhancer: a failed request offers Retry, which succeeds', async (
   const ed = await open('retry.css', '.a{float:left}\n.b{}\n');
   await enhance(ed, async () => {
     await afterRequest(1);
+    assert.strictEqual(ed.document.getText(), '.a{float:left}\n.b{}\n');
     await acceptPrimary(); // Retry
     await afterRequest(2);
-    await acceptPrimary(); // Preview
-    await waitFor(() => ed.document.getText().startsWith('.a{display:grid}'), 'preview after retry');
-    await sleep(400);
-    await acceptPrimary(); // Apply
+    await whenWritten(ed, '.a{display:grid}\n.b{}\n', 'the answer after Retry');
   });
-  assert.strictEqual(ed.document.getText(), '.a{display:grid}\n.b{}\n');
   assert.deepStrictEqual(requests[0], requests[1]);
-});
-
-test('Workflow Enhancer: an answer streamed in pieces over several seconds is shown and applied', async () => {
-  requests.length = 0;
-  const before = streamsDone;
-  replies.push({ stream: ['.a{', 'display:', 'flex;', 'gap:8px', '}'], delayMs: 600 });
-  const ed = await open('stream.css', '.a{float:left}\n.b{}\n');
-  await enhance(ed, async () => {
-    await waitFor(() => streamsDone > before, 'the whole stream', 10000);
-    await sleep(800);
-    await acceptPrimary(); // Preview
-    await waitFor(() => ed.document.getText() === '.a{display:flex;gap:8px}\n.b{}\n', 'preview in the editor');
-    await sleep(400);
-    await acceptPrimary(); // Apply
-  });
-  assert.strictEqual(ed.document.getText(), '.a{display:flex;gap:8px}\n.b{}\n');
-  assert.strictEqual(requests[0].stream, true);
 });
 
 test('Workflow Enhancer: disabled in the menu means no request, and "Enable" turns it back on', async () => {
@@ -1007,8 +1051,28 @@ test('folder access: Workflow Enhancer reads the project, shows all changes, and
   assert.ok(!changesTabOpen(), 'changes editor closed');
 });
 
+test('folder access, Automatic: an answer that rewrites only the current page is written at once; Undo restores it', async () => {
+  await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
+  requests.length = 0;
+  const page = PAGE.replace('page.html', 'one.html');
+  const rewritten = PAGE.replace('</head>', '    <link rel="stylesheet" href="base.css">\n</head>').replace('<div class="box">Hi</div>', '<div class="box big">Hi</div>');
+  replies.push(`@@@ FILE one.html\n${rewritten}`);
+  const ed = await open('one.html', page);
+  ed.selection = new vscode.Selection(6, 4, 6, 30);
+  await vscode.commands.executeCommand('notifications.clearAll');
+  const done = vscode.commands.executeCommand('workflowOptimizer.enhanceSelection', '@make the box big and link base.css');
+  await waitFor(() => ed.document.getText() === rewritten, 'the page rewritten without a review', 10000);
+  assert.ok(!changesTabOpen(), 'no changes editor for the current file alone');
+  await sleep(500);
+  await acceptPrimary(); // Undo
+  await done;
+  await waitFor(() => ed.document.getText() === page, 'the page as it was');
+  await vscode.commands.executeCommand('workflowOptimizer.revokeFolderAccess');
+});
+
 test('folder access: closing the proposal writes nothing', async () => {
   for (const f of ['css/anim.css', 'js/app.js']) fs.rmSync(path.join(ws, f), { force: true });
+  await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
   requests.length = 0;
   replies.push(FILES_REPLY.replace('anim.css', 'other.css'));
   await enhanceFiles(async () => {
@@ -1055,7 +1119,7 @@ test('PHP: Workflow Enhancer gets the PHP rules and reads included files and the
   const done = vscode.commands.executeCommand('workflowOptimizer.enhanceSelection', '@list the products from the database');
   await afterRequest(1);
   await sleep(600);
-  await vscode.commands.executeCommand('notifications.clearAll'); // closing the preview restores the original
+  await vscode.commands.executeCommand('notifications.clearAll'); // "changed the code": the written code stays
   await done;
   await vscode.commands.executeCommand('workflowOptimizer.revokeFolderAccess');
   const [system, user] = requests[0].messages.map(m => m.content);
@@ -1119,7 +1183,7 @@ test('CLD: a key pasted into "CLD API Key" moves to encrypted storage and is ver
   assert.ok(!JSON.stringify(vscode.workspace.getConfiguration('workflowOptimizer').inspect('CLD API Key')).includes('sk-ant-'), 'no plain key left in settings');
 });
 
-test('CLD: the provider setting offers CLD; Workflow Enhancer streams the CLD answer, Preview and Apply keep it', async () => {
+test('CLD: the provider setting offers CLD; Workflow Enhancer writes the streamed CLD answer into the code', async () => {
   const provider = vscode.extensions.getExtension('workflow-optimizer.html-css-workflow-optimizer').packageJSON
     .contributes.configuration.properties['workflowOptimizer.selected/PreferredProvider'];
   assert.deepStrictEqual(provider.enum, ['GEM-3.5-f', 'GQ', 'CLD', 'COP', 'LOCAL']);
@@ -1132,10 +1196,7 @@ test('CLD: the provider setting offers CLD; Workflow Enhancer streams the CLD an
     const ed = await open('cld.css', '.a{float:left}\n.b{}\n');
     await enhance(ed, async () => {
       await afterClaudeRequest(1);
-      await acceptPrimary(); // Preview
-      await waitFor(() => ed.document.getText() === '.a{display:flex}\n.b{}\n', 'CLD preview in the editor');
-      await sleep(400);
-      await acceptPrimary(); // Apply
+      await whenWritten(ed, '.a{display:flex}\n.b{}\n', 'the CLD answer in the editor');
     });
     assert.strictEqual(ed.document.getText(), '.a{display:flex}\n.b{}\n');
     assert.strictEqual(requests.length, 0, 'LOCAL was not asked');
@@ -1206,10 +1267,7 @@ test('Fallback: the order is COP, CLD, GEM, GQ, LOCAL; CLD answers first, and af
     const first = await open('fallback-cld.css', '.a{float:left}\n.b{}\n');
     await enhance(first, async () => {
       await afterClaudeRequest(1);
-      await acceptPrimary(); // Preview
-      await waitFor(() => first.document.getText() === '.a{display:grid}\n.b{}\n', 'CLD answer in the editor');
-      await sleep(400);
-      await acceptPrimary(); // Apply
+      await whenWritten(first, '.a{display:grid}\n.b{}\n', 'CLD answer in the editor');
     });
     assert.strictEqual(first.document.getText(), '.a{display:grid}\n.b{}\n');
     assert.strictEqual(requests.length, 0, 'LOCAL is not asked while CLD answers');
@@ -1220,10 +1278,7 @@ test('Fallback: the order is COP, CLD, GEM, GQ, LOCAL; CLD answers first, and af
     const second = await open('fallback-local.css', '.a{float:left}\n.b{}\n');
     await enhance(second, async () => {
       await afterRequest(1);
-      await acceptPrimary(); // Preview
-      await waitFor(() => second.document.getText() === '.a{display:block}\n.b{}\n', 'LOCAL answer in the editor');
-      await sleep(400);
-      await acceptPrimary(); // Apply
+      await whenWritten(second, '.a{display:block}\n.b{}\n', 'LOCAL answer in the editor');
     });
     assert.strictEqual(second.document.getText(), '.a{display:block}\n.b{}\n');
     assert.strictEqual(claudeRequests.length, 1, 'CLD was asked once, before LOCAL');

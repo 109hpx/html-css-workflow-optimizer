@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 /** Internal provider ids, used in secret and state names. Users only ever see PROVIDER_LABELS. */
 export type AiProvider = 'gemini-3.5-flash' | 'groq' | 'claude' | 'copilot' | 'local';
 export type EnhancerMode = 'Select' | 'Hybrid' | 'Fallback';
+export type EnhancerApply = 'Automatic' | 'Preview first';
 
 export const PROVIDER_LABELS: Readonly<Record<AiProvider, string>> = {
   'gemini-3.5-flash': 'GEM-3.5-f',
@@ -27,6 +28,8 @@ export interface Settings {
   enable: boolean;
   enableEnhancer: boolean;
   enhancerMode: EnhancerMode;
+  /** Automatic: the answer is written into the code while it arrives; Preview first: Preview and Apply. */
+  enhancerApply: EnhancerApply;
   /** Fallback mode: % of a reported limit after which a provider is tried last. */
   fallbackThreshold: number;
   /** The selected (Select mode) or preferred (Hybrid mode) provider. */
@@ -62,6 +65,7 @@ export function settings(scope?: vscode.ConfigurationScope): Settings {
     enable: c.get<boolean>('enable', true),
     enableEnhancer: c.get<boolean>('enableEnhancer', false),
     enhancerMode: MODES.find(m => m === mode) ?? 'Hybrid',
+    enhancerApply: c.get<string>('enhancerApply', 'Automatic') === 'Preview first' ? 'Preview first' : 'Automatic',
     fallbackThreshold: Math.min(100, Math.max(1, c.get<number>('fallbackThreshold', 75))),
     provider: provider(c),
     enableInlineHelper: c.get<boolean>('enableInlineHelper', true),

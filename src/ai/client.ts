@@ -14,6 +14,8 @@ export class AiError extends Error {
     readonly fix?: 'setApiKey' | 'selectModel',
     readonly reason?: 'limit' | 'unavailable',
     readonly retryAfterMs?: number,
+    /** The provider was overloaded or did not respond in time: another model may still answer. */
+    readonly busy = false,
   ) {
     super(message);
   }
@@ -24,8 +26,8 @@ export interface AiRequest {
   user: string;
   maxTokens?: number;
   temperature?: number;
-  /** Called as the answer streams in, with the number of characters received so far. */
-  onText?: (chars: number) => void;
+  /** Called as the answer streams in, with the number of characters and the whole text received so far. */
+  onText?: (chars: number, text: string) => void;
 }
 
 interface ProviderDefaults {
@@ -54,6 +56,16 @@ const BUSY_STATUS = new Set([500, 502, 503, 504, 529]);
 const BUSY_TEXT = /overloaded|high demand|temporarily unavailable|service unavailable|try again later/i;
 /** Pauses before the second and third try of a request the provider was too busy to answer. */
 export const busyRetry = { delaysMs: [1500, 4000] };
+
+/**
+ * GEM: how long the chosen model may take to start its answer before its Lite model is asked instead (an
+ * overloaded model can take minutes to say it is busy), and how long a busy or limited model is skipped.
+ */
+export const geminiTimings = { responseMs: 12_000, skipBusyMs: 300_000 };
+/** GEM's lightest model: it starts answering within a second or two. */
+export const GEMINI_LITE = 'gemini-flash-lite-latest';
+/** Gemini 3 and later, and the "-latest" names that point to them: thinking is set by level, sampling settings are ignored. */
+const GEMINI_3 = /^gemini-(?:[3-9]|\d{2,}|flash-latest|flash-lite-latest|pro-latest)/i;
 
 /** Waits, or stops early with the abort of the request. */
 function pause(ms: number, signal: AbortSignal): Promise<void> {
@@ -142,7 +154,7 @@ function httpError(provider: AiProvider, status: number, raw: string, data: any,
   }
   if (BUSY_STATUS.has(status) || BUSY_TEXT.test(text)) {
     // Not the model's fault: no "Select Model" here, and Fallback mode goes on to the next provider.
-    return new AiError(`${label} is overloaded or briefly unavailable (HTTP ${status}): ${text}${/try again/i.test(text) ? '' : ' Try again in a moment.'}`, undefined, 'unavailable');
+    return new AiError(`${label} is overloaded or briefly unavailable (HTTP ${status}): ${text}${/try again/i.test(text) ? '' : ' Try again in a moment.'}`, undefined, 'unavailable', undefined, true);
   }
   if (status === 413 || /request too large|context.?length|maximum context|too many tokens|reduce (?:the length|your message)/i.test(text)) {
     return new AiError(`${label} rejected the request as too large (HTTP ${status}). Lower Context Limit in the settings or attach fewer files.`, undefined, 'unavailable');
@@ -175,6 +187,37 @@ const parseJson = (raw: string): any => {
   }
 };
 
+interface StreamOptions {
+  /** Pauses before each new try of a busy request; default busyRetry.delaysMs. */
+  busyDelaysMs?: readonly number[];
+  /** Time allowed until the answer starts (the HTTP response); after it the request ends as busy. */
+  responseMs?: number;
+}
+
+/** Sends one POST; with `responseMs`, a server that has not started its answer by then counts as busy. */
+async function send(c: ProviderConfig, url: string, init: RequestInit, signal: AbortSignal, responseMs?: number): Promise<Response> {
+  if (!responseMs) return fetch(url, { ...init, signal });
+  const attempt = new AbortController();
+  const stop = (): void => attempt.abort(signal.reason);
+  if (signal.aborted) stop();
+  else signal.addEventListener('abort', stop, { once: true });
+  let slow = false;
+  const timer = setTimeout(() => {
+    slow = true;
+    attempt.abort();
+  }, responseMs);
+  try {
+    return await fetch(url, { ...init, signal: attempt.signal });
+  } catch (err) {
+    if (slow && !signal.aborted) {
+      throw new AiError(`${PROVIDER_LABELS[c.provider]} did not start answering within ${responseMs / 1000}s; it is probably overloaded.`, undefined, 'unavailable', undefined, true);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Posts a request and passes each piece of the answer to `onData`: the events of a server-sent event stream,
  * or the whole JSON answer of a server that does not stream. Every piece that arrives feeds the watchdog.
@@ -187,15 +230,18 @@ async function postStream(
   signal: AbortSignal,
   watchdog: Watchdog,
   onData: (data: any) => void,
+  options: StreamOptions = {},
 ): Promise<void> {
+  const delays = options.busyDelaysMs ?? busyRetry.delaysMs;
+  const init: RequestInit = { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) };
   let res: Response;
   for (let attempt = 0; ; attempt++) {
-    res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal });
+    res = await send(c, url, init, signal, options.responseMs);
     watchdog.kick();
-    if (res.ok || !BUSY_STATUS.has(res.status) || attempt >= busyRetry.delaysMs.length) break;
+    if (res.ok || !BUSY_STATUS.has(res.status) || attempt >= delays.length) break;
     // Busy: nothing has been received yet, so the same request can simply be sent again.
     await res.body?.cancel().catch(() => undefined);
-    await pause(busyRetry.delaysMs[attempt], signal);
+    await pause(delays[attempt], signal);
     watchdog.kick();
   }
   if (!res.ok) {
@@ -234,26 +280,78 @@ async function postStream(
   }
 }
 
+/** GEM models that refused a thinking setting; they are asked without one. */
+const noThinking = new Set<string>();
+/** GEM models that said they were overloaded, until when they are skipped. */
+const busyUntil = new Map<string, number>();
+
+/** Generation settings: little thinking for a fast answer on Gemini 3 and later, the temperature on older models. */
+function geminiConfig(model: string, req: AiRequest): Record<string, unknown> {
+  if (!GEMINI_3.test(model)) return { temperature: req.temperature ?? 0.2 };
+  // Flash-Lite already thinks as little as possible; the other models think at "medium" unless told otherwise.
+  return /lite/i.test(model) || noThinking.has(model) ? {} : { thinkingConfig: { thinkingLevel: 'low' } };
+}
+
+/**
+ * Asks the chosen GEM model and, when it is overloaded, slow to start (it can take minutes just to say it is
+ * busy) or at its usage limit, its Lite model at once (with its own limit) instead of waiting for the same model.
+ */
 async function callGemini(c: ProviderConfig, d: ProviderDefaults, req: AiRequest, signal: AbortSignal, watchdog: Watchdog): Promise<string> {
-  const url = `${endpointOf(c, d).replace(/\/+$/, '')}/models/${encodeURIComponent(c.model || d.model)}:streamGenerateContent?alt=sse`;
+  const chosen = c.model || d.model;
+  const lite = !/lite/i.test(chosen) && GEMINI_3.test(chosen) ? GEMINI_LITE : undefined;
+  const askLite = async (): Promise<string> => {
+    const text = await askGemini(c, d, req, lite!, signal, watchdog, { responseMs: geminiTimings.responseMs });
+    vscode.window.setStatusBarMessage(`${PROVIDER_LABELS[c.provider]}: the chosen model is overloaded or at its usage limit, so its Lite model answered.`, 8000);
+    return text;
+  };
+  if (lite && (busyUntil.get(chosen) ?? 0) > Date.now()) return askLite();
+  try {
+    return await askGemini(c, d, req, chosen, signal, watchdog, lite ? { busyDelaysMs: [], responseMs: geminiTimings.responseMs } : {});
+  } catch (err) {
+    if (!lite || signal.aborted || !(err instanceof AiError && (err.busy || err.reason === 'limit'))) throw err;
+    busyUntil.set(chosen, Date.now() + Math.max(geminiTimings.skipBusyMs, err.retryAfterMs ?? 0));
+    return askLite();
+  }
+}
+
+async function askGemini(
+  c: ProviderConfig,
+  d: ProviderDefaults,
+  req: AiRequest,
+  model: string,
+  signal: AbortSignal,
+  watchdog: Watchdog,
+  options: StreamOptions,
+): Promise<string> {
+  const url = `${endpointOf(c, d).replace(/\/+$/, '')}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
   let text = '';
   let finish: string | undefined;
   let blocked: string | undefined;
-  await postStream(c, url, { 'x-goog-api-key': c.apiKey }, {
-    systemInstruction: { parts: [{ text: req.system }] },
-    contents: [{ role: 'user', parts: [{ text: req.user }] }],
-    generationConfig: { temperature: req.temperature ?? 0.2 },
-  }, signal, watchdog, data => {
-    blocked ??= data?.promptFeedback?.blockReason;
-    const candidate = data?.candidates?.[0];
-    finish = candidate?.finishReason ?? finish;
-    const parts: { text?: string; thought?: boolean }[] = candidate?.content?.parts ?? [];
-    const piece = parts.filter(p => !p.thought).map(p => p.text ?? '').join('');
-    if (piece) {
-      text += piece;
-      req.onText?.(text.length);
+  const config = geminiConfig(model, req);
+  try {
+    await postStream(c, url, { 'x-goog-api-key': c.apiKey }, {
+      systemInstruction: { parts: [{ text: req.system }] },
+      contents: [{ role: 'user', parts: [{ text: req.user }] }],
+      generationConfig: config,
+    }, signal, watchdog, data => {
+      blocked ??= data?.promptFeedback?.blockReason;
+      const candidate = data?.candidates?.[0];
+      finish = candidate?.finishReason ?? finish;
+      const parts: { text?: string; thought?: boolean }[] = candidate?.content?.parts ?? [];
+      const piece = parts.filter(p => !p.thought).map(p => p.text ?? '').join('');
+      if (piece) {
+        text += piece;
+        req.onText?.(text.length, text);
+      }
+    }, options);
+  } catch (err) {
+    // A model that takes no thinking level (or not this one): ask it again without.
+    if ('thinkingConfig' in config && !text && err instanceof AiError && /thinking/i.test(err.message)) {
+      noThinking.add(model);
+      return askGemini(c, d, req, model, signal, watchdog, options);
     }
-  });
+    throw err;
+  }
   if (!text.trim() && (blocked || (finish && finish !== 'STOP'))) {
     const label = PROVIDER_LABELS[c.provider];
     const why = blocked ? `the request was blocked (${blocked})` : `it stopped with "${finish}"`;
@@ -286,7 +384,7 @@ async function callOpenAiCompatible(c: ProviderConfig, d: ProviderDefaults, req:
     const piece = choice?.delta?.content ?? choice?.message?.content;
     if (typeof piece === 'string' && piece) {
       text += piece;
-      req.onText?.(text.length);
+      req.onText?.(text.length, text);
     }
   });
   // Some local servers inline the reasoning as <think>…</think>; never insert it into code.
@@ -370,10 +468,10 @@ async function callClaude(c: ProviderConfig, d: ProviderDefaults, req: AiRequest
     // When the model declines, the API itself asks the model it recommends for that kind of request.
     ...(CLAUDE_SERVER_FALLBACK.test(model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
   }, { signal });
-  let chars = 0;
+  let received = '';
   stream.on('text', delta => {
-    chars += delta.length;
-    req.onText?.(chars);
+    received += delta;
+    req.onText?.(received.length, received);
   });
   let message: Anthropic.Beta.BetaMessage;
   try {
@@ -487,7 +585,7 @@ async function callCopilot(c: ProviderConfig, req: AiRequest, token: vscode.Canc
   let out = '';
   for await (const chunk of response.text) {
     out += chunk;
-    req.onText?.(out.length);
+    req.onText?.(out.length, out);
   }
   return out;
 }

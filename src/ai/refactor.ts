@@ -1,12 +1,13 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { PROVIDER_LABELS, errorMessage, isEnabled, settings, updateSetting } from '../config';
+import { PROVIDER_LABELS, errorMessage, guardedEdit, isEnabled, settings, updateSetting } from '../config';
 import { EnhancerAnswer, parseAnswer } from './answerFormat';
 import { attachmentName, attachments, manageAttachments } from './attachments';
 import { AiError } from './client';
 import { FileChange, applyChanges, closeChanges, planChanges, showChanges } from './fileChanges';
 import { allowedFolder, ensureFolderAccess, folderAccessCommand, folderName, isInside, relativePath } from './folderAccess';
 import { InlinePreview, normalizeEol } from './inlinePreview';
+import { LiveAnswer } from './liveAnswer';
 import { buildContext } from './projectContext';
 import { completeForEnhancer } from './routing';
 import { EXAM_AI_OFF, isExamActive } from '../exam/examMode';
@@ -53,7 +54,12 @@ const FIX_ACTIONS = {
   selectModel: { label: 'Select Model', command: 'workflowOptimizer.selectModel' },
 } as const;
 
+/** A Preview first proposal waiting for Apply or Redo. */
 let activePreview: InlinePreview | undefined;
+/** Automatic: the answer being written into the editor. */
+let activeLive: LiveAnswer | undefined;
+/** Automatic: the last written answer, still offered for Undo and Redo. */
+let lastChange: InlinePreview | undefined;
 
 interface EnhanceRequest {
   doc: vscode.TextDocument;
@@ -84,10 +90,11 @@ function userMessage(req: EnhanceRequest, context: string, rejected?: string): s
 }
 
 /**
- * Asks the provider; `rejected` is the previous answer when the user pressed Redo.
- * A failed or empty response offers Retry (and a fix such as Set API Key when one applies).
+ * Asks the provider; `rejected` is the previous answer when the user pressed Redo. With `live`, the answer is
+ * written into the editor while it arrives. A failed or empty response puts the original code back and offers
+ * Retry (and a fix such as Set API Key when one applies).
  */
-async function requestAnswer(req: EnhanceRequest, rejected?: string): Promise<{ answer: EnhancerAnswer; raw: string } | undefined> {
+async function requestAnswer(req: EnhanceRequest, rejected?: string, live?: LiveAnswer): Promise<{ answer: EnhancerAnswer; raw: string } | undefined> {
   for (;;) {
     let failure: string;
     let cause: unknown;
@@ -108,7 +115,10 @@ async function requestAnswer(req: EnhanceRequest, rejected?: string): Promise<{ 
             system: req.folder ? FOLDER_PROMPT : SINGLE_FILE_PROMPT,
             user: userMessage(req, context.text, rejected),
             temperature: rejected === undefined ? 0.2 : 0.7,
-            onText: watch.received,
+            onText: (chars, text) => {
+              watch.received(chars);
+              live?.push(text);
+            },
           }, token, s).finally(watch.stop);
         },
       );
@@ -127,6 +137,11 @@ async function requestAnswer(req: EnhanceRequest, rejected?: string): Promise<{ 
       if (err instanceof AiError && err.fix) fix = FIX_ACTIONS[err.fix];
     }
 
+    // The code written so far goes away before the error is shown, so a Retry starts from the original again.
+    if (live) {
+      await live.reset();
+      req.selection = live.selection;
+    }
     const entry = recordError('Workflow Enhancer', cause, req.doc);
     // A suggested fix (Set API Key, Select Model) is a settings problem, not one for the author.
     const choice = await vscode.window.showErrorMessage(failure, 'Retry', ...(fix ? [fix.label] : reportButton()));
@@ -239,6 +254,69 @@ async function previewSelection(req: EnhanceRequest, proposed: string, attempt: 
   return choice === 'Redo' ? 'redo' : 'done';
 }
 
+/**
+ * Automatic: the answer was written into the editor while it arrived. It is kept; Undo puts the original back
+ * and Redo asks again (Ctrl+Z also restores the original, in one step).
+ */
+async function finishLive(req: EnhanceRequest, live: LiveAnswer, proposed: string): Promise<'done' | 'redo'> {
+  const { outcome, preview } = await live.finish(proposed);
+  if (outcome === 'discarded') return 'done';
+  if (outcome === 'changed') {
+    void vscode.window.showWarningMessage('The selected code changed while Workflow Enhancer was working. Nothing was changed.');
+    return 'done';
+  }
+  if (outcome === 'edited' || !preview) {
+    void vscode.window.showInformationMessage('You edited the code while Workflow Enhancer was writing it, so it stopped there and your edits were kept.');
+    return 'done';
+  }
+  preview.settle();
+  lastChange = preview;
+  const choice = await vscode.window.showInformationMessage('Workflow Enhancer changed the code.', 'Undo', 'Redo');
+  if (lastChange === preview) lastChange = undefined;
+  if (!preview.isActive) return 'done'; // A newer request took over, or the document was closed.
+  if (choice !== 'Undo' && choice !== 'Redo') {
+    preview.accept();
+    return 'done';
+  }
+  const restored = await preview.revert();
+  if (!restored) {
+    void vscode.window.showInformationMessage('You edited the changed code, so it was kept as is.');
+    return 'done';
+  }
+  req.selection = restored;
+  return choice === 'Redo' ? 'redo' : 'done';
+}
+
+/**
+ * Automatic: an answer that changes only the current file (for example the whole page, to add a <link> in <head>)
+ * is written at once, like a selection. Undo puts the file back as it was; Redo does that and asks again.
+ */
+async function applyToThisFile(req: EnhanceRequest, changes: FileChange[]): Promise<'done' | 'redo'> {
+  const { doc } = req;
+  // A rewrite of the whole file already holds the new selection.
+  const apply = changes.some(c => c.kind === 'overwrite') ? changes.filter(c => c.kind === 'overwrite') : changes;
+  if (doc.isClosed || doc.getText(req.selection) !== req.original) {
+    void vscode.window.showWarningMessage('The selected code changed while Workflow Enhancer was working. Nothing was changed.');
+    return 'done';
+  }
+  const before = doc.getText();
+  if (!(await applyChanges(apply, doc, req.selection))) {
+    void vscode.window.showErrorMessage('Workflow Enhancer could not write the changes.');
+    return 'done';
+  }
+  const after = doc.getText();
+  const choice = await vscode.window.showInformationMessage('Workflow Enhancer changed the code.', 'Undo', 'Redo');
+  if (choice !== 'Undo' && choice !== 'Redo') return 'done';
+  if (doc.isClosed || doc.getText() !== after) {
+    void vscode.window.showInformationMessage('You edited the changed code, so it was kept as is.');
+    return 'done';
+  }
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(after.length)), before);
+  if (!(await guardedEdit(() => vscode.workspace.applyEdit(edit)))) return 'done';
+  return choice === 'Redo' ? 'redo' : 'done';
+}
+
 /** Answers that write files: shown in the changes editor; Apply writes them all, Redo asks again. */
 async function reviewFiles(req: EnhanceRequest, changes: FileChange[]): Promise<'done' | 'redo'> {
   const count = `${changes.length} file${changes.length === 1 ? '' : 's'}`;
@@ -324,9 +402,13 @@ export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
     }
     return;
   }
-  // Only one preview at a time: discard an unfinished one before reading the selection.
+  // Only one preview at a time: discard an unfinished one before reading the selection. A written answer stays.
   if (activePreview?.isActive) await activePreview.revert();
   activePreview = undefined;
+  await activeLive?.discard();
+  activeLive = undefined;
+  lastChange?.accept();
+  lastChange = undefined;
 
   const selection = editor.selection;
   const original = doc.getText(selection);
@@ -342,10 +424,18 @@ export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
     folder: usableFolder(doc),
   };
 
+  const automatic = settings(doc).enhancerApply === 'Automatic';
   let rejected: string | undefined;
   for (let attempt = 1; ; attempt++) {
-    const result = await requestAnswer(req, rejected);
-    if (!result || doc.isClosed) return;
+    const live = automatic ? new LiveAnswer(doc, req.selection, req.original) : undefined;
+    activeLive = live;
+    const result = await requestAnswer(req, rejected, live).finally(() => {
+      if (activeLive === live) activeLive = undefined;
+    });
+    if (!result || doc.isClosed) {
+      await live?.discard();
+      return;
+    }
     const { answer, raw } = result;
     rejected = raw;
     warnPhpInHtml(req, answer);
@@ -356,7 +446,14 @@ export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
         void vscode.window.showWarningMessage(`Workflow Enhancer skipped files outside "${folderName(req.folder)}": ${planned.refused.join(', ')}.`);
       }
       if (planned.changes.some(c => c.kind !== 'selection')) {
-        if ((await reviewFiles(req, planned.changes)) === 'redo') continue;
+        // The changes editor shows every change, the selection included: it starts from the original code.
+        if (live) {
+          await live.discard();
+          req.selection = live.selection;
+        }
+        const thisFileOnly = planned.changes.every(c => c.uri.toString() === doc.uri.toString());
+        const next = live && thisFileOnly ? await applyToThisFile(req, planned.changes) : await reviewFiles(req, planned.changes);
+        if (next === 'redo') continue;
         return;
       }
     } else if (answer.files.length) {
@@ -369,11 +466,13 @@ export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
     }
 
     if (answer.selection === undefined || normalizeEol(answer.selection) === normalizeEol(req.original)) {
+      await live?.discard();
       void vscode.window.showInformationMessage('Workflow Enhancer proposed no changes.');
       return;
     }
     // Keep the selection's trailing line break so the next line is not joined onto the result.
     const proposed = answer.selection.replace(/^(?:\r?\n)+|\s+$/g, '') + (/\r?\n[ \t]*$/.exec(req.original)?.[0] ?? '');
-    if ((await previewSelection(req, proposed, attempt)) !== 'redo') return;
+    const next = live ? await finishLive(req, live, proposed) : await previewSelection(req, proposed, attempt);
+    if (next !== 'redo') return;
   }
 }

@@ -58,3 +58,28 @@ export function parseAnswer(raw: string): EnhancerAnswer {
   flush();
   return answer;
 }
+
+/**
+ * The code to show in the editor while an answer is still arriving: the SELECTION block (block format) or the
+ * raw code, without code fences and thinking; undefined while no code has arrived. A last line that may still
+ * turn into a marker or a fence is held back until it is complete, so a block answer is never shown as code.
+ */
+export function partialSelection(raw: string): string | undefined {
+  const lines = raw.replace(/<think>[\s\S]*?(?:<\/think>\s*|$)/g, '').split(/\r?\n/);
+  if (/^\s*(?:@|`)/.test(lines[lines.length - 1])) lines.pop();
+  let body = lines;
+  if (lines.some(l => MARKER.test(l))) {
+    const start = lines.findIndex(l => MARKER.exec(l)?.[1].toUpperCase() === 'SELECTION');
+    if (start < 0) return undefined;
+    const end = lines.findIndex((l, i) => i > start && MARKER.test(l));
+    body = lines.slice(start + 1, end < 0 ? undefined : end);
+  }
+  const code = body
+    .join('\n')
+    .replace(/^(?:[ \t]*\n)*[ \t]*```[\w+#.-]*[ \t]*\n/, '')
+    .replace(/\n[ \t]*```[ \t]*$/, '')
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .split(SELECTION_START).join('')
+    .split(SELECTION_END).join('');
+  return code.trim() ? code : undefined;
+}
