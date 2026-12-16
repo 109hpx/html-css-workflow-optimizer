@@ -49,6 +49,14 @@ export function resolveInside(folder: vscode.Uri, written: string): vscode.Uri |
   return isInside(folder, uri) && uri.fsPath !== folder.fsPath ? uri : undefined;
 }
 
+/** workflowOptimizer.folderAccess: which folder Workflow Enhancer may use without asking. */
+export type FolderAccessMode = 'Project folder' | 'Ask' | 'This file only';
+
+export function folderAccessMode(): FolderAccessMode {
+  const value = vscode.workspace.getConfiguration('workflowOptimizer').get<string>('folderAccess', 'Project folder');
+  return value === 'Ask' || value === 'This file only' ? value : 'Project folder';
+}
+
 /** The folder to suggest for a document: its workspace folder, else the folder it is in. */
 function suggestedFolder(doc: vscode.TextDocument): vscode.Uri | undefined {
   const ws = vscode.workspace.getWorkspaceFolder(doc.uri)?.uri;
@@ -73,12 +81,21 @@ export async function chooseFolder(start?: vscode.Uri): Promise<vscode.Uri | und
 }
 
 /**
- * The folder Workflow Enhancer may use for `doc`. Asks once per session; the answer is kept until VS Code is
- * closed. Returns undefined when only the current file may be changed.
+ * The folder Workflow Enhancer may use for `doc`. With Folder Access "Project folder" (the default), the open
+ * project folder the file belongs to is used without a question; a file outside any open folder is asked about
+ * (its folder could hold anything, such as Downloads). Asks once per session; the answer is kept until VS Code
+ * is closed. Revoking in the menu also lasts until then. Returns undefined when only the current file may be changed.
  */
 export async function ensureFolderAccess(doc: vscode.TextDocument): Promise<vscode.Uri | undefined> {
   if (allowed && (doc.uri.scheme !== 'file' || isInside(allowed, doc.uri))) return allowed;
   if (declined) return undefined;
+  const mode = folderAccessMode();
+  if (mode === 'This file only') return undefined;
+  const project = vscode.workspace.getWorkspaceFolder(doc.uri)?.uri;
+  if (mode === 'Project folder' && project) {
+    allowFolder(project);
+    return project;
+  }
   const suggested = suggestedFolder(doc);
   const message = allowed
     ? `This file is outside "${folderName(allowed)}". Allow Workflow Enhancer to read, create and overwrite files in "${suggested ? folderName(suggested) : 'another folder'}" until VS Code is closed?`
@@ -121,6 +138,27 @@ export async function folderAccessCommand(target?: unknown): Promise<void> {
   await picked?.run();
 }
 
+/**
+ * The folder Workflow Enhancer uses, or will use for the active file without asking (Folder Access "Project
+ * folder"): for the menu and the tooltip.
+ */
+export function effectiveFolder(): { folder: vscode.Uri; automatic: boolean } | undefined {
+  if (allowed) return { folder: allowed, automatic: false };
+  if (declined || folderAccessMode() !== 'Project folder') return undefined;
+  const uri = vscode.window.activeTextEditor?.document.uri;
+  const project = uri ? vscode.workspace.getWorkspaceFolder(uri)?.uri : vscode.workspace.workspaceFolders?.[0]?.uri;
+  return project ? { folder: project, automatic: true } : undefined;
+}
+
+/** The event emitter, and a listener that starts afresh (nothing allowed or revoked) when Folder Access changes. */
 export function disposeFolderAccess(): vscode.Disposable {
-  return changed;
+  return vscode.Disposable.from(
+    changed,
+    vscode.workspace.onDidChangeConfiguration(e => {
+      if (!e.affectsConfiguration('workflowOptimizer.folderAccess')) return;
+      allowed = undefined;
+      declined = false;
+      changed.fire();
+    }),
+  );
 }

@@ -190,37 +190,15 @@ const parseJson = (raw: string): any => {
 interface StreamOptions {
   /** Pauses before each new try of a busy request; default busyRetry.delaysMs. */
   busyDelaysMs?: readonly number[];
-  /** Time allowed until the answer starts (the HTTP response); after it the request ends as busy. */
+  /** Time allowed until the answer starts (its first data, not only the headers); after it the try ends as busy. */
   responseMs?: number;
-}
-
-/** Sends one POST; with `responseMs`, a server that has not started its answer by then counts as busy. */
-async function send(c: ProviderConfig, url: string, init: RequestInit, signal: AbortSignal, responseMs?: number): Promise<Response> {
-  if (!responseMs) return fetch(url, { ...init, signal });
-  const attempt = new AbortController();
-  const stop = (): void => attempt.abort(signal.reason);
-  if (signal.aborted) stop();
-  else signal.addEventListener('abort', stop, { once: true });
-  let slow = false;
-  const timer = setTimeout(() => {
-    slow = true;
-    attempt.abort();
-  }, responseMs);
-  try {
-    return await fetch(url, { ...init, signal: attempt.signal });
-  } catch (err) {
-    if (slow && !signal.aborted) {
-      throw new AiError(`${PROVIDER_LABELS[c.provider]} did not start answering within ${responseMs / 1000}s; it is probably overloaded.`, undefined, 'unavailable', undefined, true);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /**
  * Posts a request and passes each piece of the answer to `onData`: the events of a server-sent event stream,
  * or the whole JSON answer of a server that does not stream. Every piece that arrives feeds the watchdog.
+ * A busy status is tried again after each pause of `busyDelaysMs`; so is, once, a server that has not started
+ * its answer within `responseMs` (no headers yet, or headers and then silence).
  */
 async function postStream(
   c: ProviderConfig,
@@ -234,49 +212,103 @@ async function postStream(
 ): Promise<void> {
   const delays = options.busyDelaysMs ?? busyRetry.delaysMs;
   const init: RequestInit = { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) };
-  let res: Response;
+  let stalled = false;
   for (let attempt = 0; ; attempt++) {
-    res = await send(c, url, init, signal, options.responseMs);
-    watchdog.kick();
-    if (res.ok || !BUSY_STATUS.has(res.status) || attempt >= delays.length) break;
-    // Busy: nothing has been received yet, so the same request can simply be sent again.
-    await res.body?.cancel().catch(() => undefined);
+    const last = attempt >= delays.length;
+    const outcome = await postOnce(c, url, init, signal, watchdog, onData, options.responseMs, last, last || stalled);
+    if (outcome === 'done') return;
+    if (outcome === 'stalled') stalled = true;
+    // Nothing has been received yet, so the same request can simply be sent again.
     await pause(delays[attempt], signal);
     watchdog.kick();
   }
-  if (!res.ok) {
-    const raw = await res.text();
-    throw httpError(c.provider, res.status, raw, parseJson(raw), res.headers);
-  }
-  recordUsage(c.provider, res.headers);
-  const deliver = (raw: string, data: any): void => {
-    if (data?.error) throw httpError(c.provider, Number(data.error.code) || res.status, raw, data, res.headers);
-    onData(data);
+}
+
+/**
+ * One try of postStream(). Returns 'busy' (an overloaded status) or 'stalled' (no answer within `responseMs`)
+ * when nothing was received and it may be tried again; when it may not (`lastBusy`, `lastStall`), they are
+ * thrown as errors.
+ */
+async function postOnce(
+  c: ProviderConfig,
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal,
+  watchdog: Watchdog,
+  onData: (data: any) => void,
+  responseMs: number | undefined,
+  lastBusy: boolean,
+  lastStall: boolean,
+): Promise<'done' | 'busy' | 'stalled'> {
+  const attempt = new AbortController();
+  const stop = (): void => attempt.abort(signal.reason);
+  if (signal.aborted) stop();
+  else signal.addEventListener('abort', stop, { once: true });
+  let slow = false;
+  let delivered = false;
+  let timer = responseMs
+    ? setTimeout(() => {
+        slow = true;
+        attempt.abort();
+      }, responseMs)
+    : undefined;
+  const started = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
   };
-  if (!res.body || !/text\/event-stream/i.test(res.headers.get('content-type') ?? '')) {
-    const raw = await res.text();
-    const data = parseJson(raw);
-    if (data === undefined) throw new AiError(`${PROVIDER_LABELS[c.provider]} returned a non-JSON response.`);
-    deliver(raw, data);
-    return;
-  }
-  const parser = new SseParser();
-  const decoder = new TextDecoder();
-  const reader = res.body.getReader();
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (!done) watchdog.kick();
-      const events = done ? [...parser.push(decoder.decode()), ...parser.end()] : parser.push(decoder.decode(value, { stream: true }));
-      for (const raw of events) {
-        if (raw.trim() === '[DONE]') return;
-        const data = parseJson(raw);
-        if (data !== undefined) deliver(raw, data);
+    const res = await fetch(url, { ...init, signal: attempt.signal });
+    watchdog.kick();
+    if (!res.ok) {
+      started();
+      if (BUSY_STATUS.has(res.status) && !lastBusy) {
+        await res.body?.cancel().catch(() => undefined);
+        return 'busy';
       }
-      if (done) return;
+      const raw = await res.text();
+      throw httpError(c.provider, res.status, raw, parseJson(raw), res.headers);
     }
+    recordUsage(c.provider, res.headers);
+    const deliver = (raw: string, data: any): void => {
+      if (data?.error) throw httpError(c.provider, Number(data.error.code) || res.status, raw, data, res.headers);
+      started();
+      delivered = true;
+      onData(data);
+    };
+    if (!res.body || !/text\/event-stream/i.test(res.headers.get('content-type') ?? '')) {
+      const raw = await res.text();
+      const data = parseJson(raw);
+      if (data === undefined) throw new AiError(`${PROVIDER_LABELS[c.provider]} returned a non-JSON response.`);
+      deliver(raw, data);
+      return 'done';
+    }
+    const parser = new SseParser();
+    const decoder = new TextDecoder();
+    const reader = res.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (!done) watchdog.kick();
+        const events = done ? [...parser.push(decoder.decode()), ...parser.end()] : parser.push(decoder.decode(value, { stream: true }));
+        for (const raw of events) {
+          if (raw.trim() === '[DONE]') return 'done';
+          const data = parseJson(raw);
+          if (data !== undefined) deliver(raw, data);
+        }
+        if (done) return 'done';
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  } catch (err) {
+    if (slow && !delivered && !signal.aborted) {
+      if (!lastStall) return 'stalled';
+      throw new AiError(`${PROVIDER_LABELS[c.provider]} did not start answering within ${responseMs! / 1000}s; it is probably overloaded.`, undefined, 'unavailable', undefined, true);
+    }
+    throw err;
   } finally {
-    reader.releaseLock();
+    clearTimeout(timer);
+    signal.removeEventListener('abort', stop);
   }
 }
 

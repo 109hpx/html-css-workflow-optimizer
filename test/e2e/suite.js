@@ -822,6 +822,69 @@ test('Inline Helper menu ($(code)): toggles "Enable inline helper" and "Trigger 
   await set('enableInlineHelper', undefined);
 });
 
+test('Folder Access "Project folder" (default): no question; CSS goes into a new styl.css and the linked stylesheet, written at once; Undo puts everything back', async () => {
+  await set('folderAccess', 'Project folder');
+  try {
+    const dir = path.join(ws, 'auto');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'base.css'), '.base{margin:0}\n');
+    const page = '<!DOCTYPE html>\n<html>\n<head>\n    <title>T</title>\n    <link rel="stylesheet" href="base.css">\n</head>\n<body>\n    <div class="box">Hi</div>\n</body>\n</html>\n';
+    const linked = page.replace('</head>', '    <link rel="stylesheet" href="styl.css">\n</head>');
+    requests.length = 0;
+    replies.push([
+      '@@@ FILE auto/strona.html', linked,
+      '@@@ FILE', 'auto/styl.css', '.box{color:red}', // the path on the next line, as Gemini Lite writes it
+      '@@@ FILE auto/base.css', '.base{margin:0}\n.box{padding:4px}',
+    ].join('\n'));
+    const ed = await open('auto/strona.html', page);
+    ed.selection = new vscode.Selection(7, 4, 7, 30);
+    await vscode.commands.executeCommand('notifications.clearAll');
+    const done = vscode.commands.executeCommand('workflowOptimizer.enhanceSelection', '@make the box red');
+    await waitFor(() => fs.existsSync(path.join(dir, 'styl.css')) && ed.document.getText() === linked, 'styl.css created and linked without a question or a review', 10000);
+    const system = requests[0].messages[0].content;
+    assert.ok(system.includes('@@@ FILE') && system.includes('Never put new CSS in a <style> element'), 'folder prompt with the CSS-in-files rule');
+    assert.ok(requests[0].messages[1].content.includes('--- FILE: auto/base.css ---'), 'the project is read');
+    assert.strictEqual(read('auto/styl.css'), '.box{color:red}\n');
+    await waitFor(() => read('auto/base.css') === '.base{margin:0}\n.box{padding:4px}\n', 'the linked stylesheet changed and saved');
+    assert.ok(!changesTabOpen(), 'no review');
+    await sleep(500);
+    await acceptPrimary(); // Undo
+    await done;
+    await waitFor(() => !fs.existsSync(path.join(dir, 'styl.css')), 'styl.css deleted');
+    await waitFor(() => ed.document.getText() === page, 'the page as it was');
+    await waitFor(() => read('auto/base.css') === '.base{margin:0}\n', 'base.css as it was, on disk');
+  } finally {
+    await set('folderAccess', 'Ask');
+    await vscode.commands.executeCommand('workflowOptimizer.revokeFolderAccess');
+  }
+});
+
+test('Folder Access "Project folder": for a page in a subfolder, paths written relative to the page ("strona.html", "nowy.css") stay next to it', async () => {
+  await set('folderAccess', 'Project folder');
+  try {
+    const dir = path.join(ws, 'podstrony');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'wyglad.css'), '.base{margin:0}\n');
+    const page = '<!DOCTYPE html>\n<html>\n<head>\n    <title>T</title>\n    <link rel="stylesheet" href="wyglad.css">\n</head>\n<body>\n    <div class="box">Hi</div>\n</body>\n</html>\n';
+    const linked = page.replace('</head>', '    <link rel="stylesheet" href="nowy.css">\n</head>');
+    replies.push(['@@@ FILE strona.html', linked, '@@@ FILE nowy.css', '.box{color:red}', '@@@ FILE wyglad.css', '.base{margin:0}\n.box{padding:4px}'].join('\n'));
+    const ed = await open('podstrony/strona.html', page);
+    ed.selection = new vscode.Selection(7, 4, 7, 30);
+    await vscode.commands.executeCommand('notifications.clearAll');
+    const done = vscode.commands.executeCommand('workflowOptimizer.enhanceSelection', '@make the box red');
+    await waitFor(() => fs.existsSync(path.join(dir, 'nowy.css')) && ed.document.getText() === linked, 'podstrony/nowy.css created and the page changed', 10000);
+    await waitFor(() => read('podstrony/wyglad.css') === '.base{margin:0}\n.box{padding:4px}\n', 'the existing podstrony/wyglad.css changed');
+    for (const f of ['strona.html', 'nowy.css', 'wyglad.css']) assert.ok(!fs.existsSync(path.join(ws, f)), `no ${f} in the project folder itself`);
+    await sleep(500);
+    await acceptPrimary(); // Undo
+    await done;
+    await waitFor(() => !fs.existsSync(path.join(dir, 'nowy.css')) && ed.document.getText() === page, 'everything as it was');
+  } finally {
+    await set('folderAccess', 'Ask');
+    await vscode.commands.executeCommand('workflowOptimizer.revokeFolderAccess');
+  }
+});
+
 test('Workflow Enhancer menu ($(remote-explorer)): toggles Status', async () => {
   await set('enableEnhancer', true);
   // Single-file mode unless a test allows a folder: no "allow folder access?" question.
@@ -1026,10 +1089,11 @@ async function enhanceFiles(steps) {
 
 const changesTabOpen = () => vscode.window.tabGroups.all.some(g => g.tabs.some(t => t.label.startsWith('Workflow Enhancer: proposed changes')));
 
-test('folder access: Workflow Enhancer reads the project, shows all changes, and Apply creates and links css/js files', async () => {
+test('folder access, Preview first: Workflow Enhancer reads the project, shows all changes, and Apply creates and links css/js files', async () => {
   fs.writeFileSync(path.join(ws, 'base.css'), '.base{margin:0}\n');
   requests.length = 0;
   await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
+  await set('enhancerApply', 'Preview first');
   replies.push(FILES_REPLY);
   const ed = await enhanceFiles(async () => {
     await afterRequest(1);
@@ -1050,6 +1114,7 @@ test('folder access: Workflow Enhancer reads the project, shows all changes, and
   assert.ok(ed.document.getText().includes('<script src="js/app.js" defer></script>'));
   assert.ok(!fs.existsSync(path.join(ws, '..', 'escape.txt')), 'nothing written outside the folder');
   assert.ok(!changesTabOpen(), 'changes editor closed');
+  await set('enhancerApply', undefined);
 });
 
 test('folder access, Automatic: an answer that rewrites only the current page is written at once; Undo restores it', async () => {
@@ -1071,9 +1136,10 @@ test('folder access, Automatic: an answer that rewrites only the current page is
   await vscode.commands.executeCommand('workflowOptimizer.revokeFolderAccess');
 });
 
-test('folder access: closing the proposal writes nothing', async () => {
+test('folder access, Preview first: closing the proposal writes nothing', async () => {
   for (const f of ['css/anim.css', 'js/app.js']) fs.rmSync(path.join(ws, f), { force: true });
   await vscode.commands.executeCommand('workflowOptimizer.allowFolderAccess', vscode.Uri.file(ws));
+  await set('enhancerApply', 'Preview first');
   requests.length = 0;
   replies.push(FILES_REPLY.replace('anim.css', 'other.css'));
   await enhanceFiles(async () => {
@@ -1084,6 +1150,7 @@ test('folder access: closing the proposal writes nothing', async () => {
   });
   assert.ok(!fs.existsSync(path.join(ws, 'css', 'other.css')));
   assert.ok(!changesTabOpen(), 'changes editor closed');
+  await set('enhancerApply', undefined);
   await vscode.commands.executeCommand('workflowOptimizer.revokeFolderAccess');
 });
 

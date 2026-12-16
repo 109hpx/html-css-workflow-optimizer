@@ -1,10 +1,10 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { PROVIDER_LABELS, errorMessage, guardedEdit, isEnabled, settings, updateSetting } from '../config';
+import { PROVIDER_LABELS, errorMessage, isEnabled, settings, updateSetting } from '../config';
 import { EnhancerAnswer, parseAnswer } from './answerFormat';
 import { attachmentName, attachments, manageAttachments } from './attachments';
 import { AiError } from './client';
-import { FileChange, applyChanges, closeChanges, planChanges, showChanges } from './fileChanges';
+import { FileChange, applyChanges, applyWithUndo, closeChanges, describeChanges, planChanges, showChanges, undoApplied } from './fileChanges';
 import { allowedFolder, ensureFolderAccess, folderAccessCommand, folderName, isInside, relativePath } from './folderAccess';
 import { InlinePreview, normalizeEol } from './inlinePreview';
 import { LiveAnswer } from './liveAnswer';
@@ -35,11 +35,17 @@ const FOLDER_PROMPT = [
   'Answer ONLY with blocks in this exact format, with nothing before or between them:',
   '@@@ SELECTION',
   '<the code that replaces the selected code; when nothing is selected, the code to insert at the cursor>',
-  '@@@ FILE <path relative to the project folder, for example css/style.css>',
+  '@@@ FILE <path relative to the project folder, for example css/style.css, on the same line>',
   '<the complete content of that file>',
+  'Example of a FILE block (the path is on the marker line itself):',
+  '@@@ FILE css/style.css',
+  '.box { color: red; }',
   'Rules:',
+  '- The instruction is about the selected code (marked ⟦SELECTION⟧ … ⟦/SELECTION⟧ in the current file): "this element", "this div" and the like mean the selected one. Change or style that code, using its existing class or adding one; do not wrap it or add new elements unless the instruction asks for them.',
   '- Leave out the SELECTION block when the selected code stays as it is; add one FILE block per file to create or overwrite.',
+  '- FILE paths are relative to the project folder, like the "Current file" path (for a page in sklep1/, its stylesheet is sklep1/styl.css); href and src are relative to the HTML file.',
   '- Put CSS in .css files and JavaScript in .js files unless the instruction asks for inline code, and link new files from the HTML page: <link rel="stylesheet" href="…"> in <head> and <script src="…" defer></script>. href and src are relative to the HTML file.',
+  '- Never put new CSS in a <style> element or a style attribute, and never put new JavaScript in a <script> element without src (calling a function from onclick and similar attributes is fine). When the page already links a stylesheet or a script, add the new code to that file; otherwise create one next to the page (for example styl.css or skrypt.js) and link it.',
   '- To change the current file outside the selection (for example to add a <link> to <head>), return the whole current file in a FILE block instead of a SELECTION block.',
   '- A FILE block replaces the whole file: write its complete content and keep the existing code that should stay.',
   '- Only create or change the files the instruction needs. Preserve indentation style.',
@@ -288,32 +294,28 @@ async function finishLive(req: EnhanceRequest, live: LiveAnswer, proposed: strin
 }
 
 /**
- * Automatic: an answer that changes only the current file (for example the whole page, to add a <link> in <head>)
- * is written at once, like a selection. Undo puts the file back as it was; Redo does that and asks again.
+ * Automatic: an answer that writes files (a new styl.css, the page with its <link>, …) is written at once: new
+ * files are created and changed ones overwritten. Undo deletes the created files and restores the others; Redo
+ * does that and asks again.
  */
-async function applyToThisFile(req: EnhanceRequest, changes: FileChange[]): Promise<'done' | 'redo'> {
+async function applyAutomatically(req: EnhanceRequest, changes: FileChange[]): Promise<'done' | 'redo'> {
   const { doc } = req;
-  // A rewrite of the whole file already holds the new selection.
-  const apply = changes.some(c => c.kind === 'overwrite') ? changes.filter(c => c.kind === 'overwrite') : changes;
-  if (doc.isClosed || doc.getText(req.selection) !== req.original) {
+  if (doc.isClosed || (changes.some(c => c.kind === 'selection') && doc.getText(req.selection) !== req.original)) {
     void vscode.window.showWarningMessage('The selected code changed while Workflow Enhancer was working. Nothing was changed.');
     return 'done';
   }
-  const before = doc.getText();
-  if (!(await applyChanges(apply, doc, req.selection))) {
+  const applied = await applyWithUndo(changes, doc, req.selection);
+  if (!applied) {
     void vscode.window.showErrorMessage('Workflow Enhancer could not write the changes.');
     return 'done';
   }
-  const after = doc.getText();
-  const choice = await vscode.window.showInformationMessage('Workflow Enhancer changed the code.', 'Undo', 'Redo');
+  const choice = await vscode.window.showInformationMessage(`Workflow Enhancer ${describeChanges(changes)}.`, 'Undo', 'Redo');
   if (choice !== 'Undo' && choice !== 'Redo') return 'done';
-  if (doc.isClosed || doc.getText() !== after) {
-    void vscode.window.showInformationMessage('You edited the changed code, so it was kept as is.');
+  const kept = await undoApplied(applied);
+  if (kept.length) {
+    void vscode.window.showInformationMessage(`You edited ${kept.join(', ')} after the change, so ${kept.length === 1 ? 'it was' : 'they were'} kept as is. The other changes were undone.`);
     return 'done';
   }
-  const edit = new vscode.WorkspaceEdit();
-  edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(after.length)), before);
-  if (!(await guardedEdit(() => vscode.workspace.applyEdit(edit)))) return 'done';
   return choice === 'Redo' ? 'redo' : 'done';
 }
 
@@ -446,13 +448,12 @@ export async function enhanceSelectionCommand(preset?: unknown): Promise<void> {
         void vscode.window.showWarningMessage(`Workflow Enhancer skipped files outside "${folderName(req.folder)}": ${planned.refused.join(', ')}.`);
       }
       if (planned.changes.some(c => c.kind !== 'selection')) {
-        // The changes editor shows every change, the selection included: it starts from the original code.
+        // Every change is written together (or shown in the changes editor), from the original code.
         if (live) {
           await live.discard();
           req.selection = live.selection;
         }
-        const thisFileOnly = planned.changes.every(c => c.uri.toString() === doc.uri.toString());
-        const next = live && thisFileOnly ? await applyToThisFile(req, planned.changes) : await reviewFiles(req, planned.changes);
+        const next = live ? await applyAutomatically(req, planned.changes) : await reviewFiles(req, planned.changes);
         if (next === 'redo') continue;
         return;
       }

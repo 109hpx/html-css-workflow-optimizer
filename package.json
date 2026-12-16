@@ -2,7 +2,7 @@
   "name": "html-css-workflow-optimizer",
   "displayName": "HTML & CSS Workflow Optimizer",
   "description": "Removes HTML/CSS boilerplate in HTML and PHP pages: tag snippets and templates, JavaScript templates, suggestions and checks, a code check with quick fixes for HTML, CSS, JavaScript, PHP and SQL (Ctrl+. fixes a whole file), PHP and SQL templates with table and column suggestions, HTML generators (tables, lists, page layouts), an exam practice mode, auto-closing and tag rename, HTML to CSS selector sync, DOM handler scaffolding and the optional Workflow Enhancer, which can rewrite selected code and create or update project files.",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "publisher": "workflow-optimizer",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -190,6 +190,22 @@
           "order": 2,
           "description": "Choose which provider does Workflow Enhancer and which does inline suggestions."
         },
+        "workflowOptimizer.folderAccess": {
+          "type": "string",
+          "enum": [
+            "Project folder",
+            "Ask",
+            "This file only"
+          ],
+          "enumDescriptions": [
+            "Workflow Enhancer may read, create and overwrite files in the open folder the file belongs to, without a question, so CSS and JavaScript go into their own files. A file outside any open folder is asked about first.",
+            "Asks once per session which folder Workflow Enhancer may read, create and overwrite files in.",
+            "Workflow Enhancer changes only the current file; CSS and JavaScript go inside the HTML."
+          ],
+          "default": "Project folder",
+          "order": 2,
+          "description": "Which files Workflow Enhancer may read, create and overwrite. Folder Access in the Workflow Enhancer menu changes it until VS Code is closed."
+        },
         "workflowOptimizer.enhancerApply": {
           "type": "string",
           "enum": [
@@ -197,7 +213,7 @@
             "Preview first"
           ],
           "enumDescriptions": [
-            "The answer is written into the code while it arrives. Afterwards Undo puts the original code back and Redo asks again; Ctrl+Z also restores the original.",
+            "The answer is written into the code while it arrives, and new or changed files (such as a new styl.css) are written at once. Afterwards Undo puts everything back and Redo asks again; Ctrl+Z also restores the original code.",
             "Workflow Enhancer waits for the whole answer, Preview shows it in the code, and Apply keeps it."
           ],
           "default": "Automatic",

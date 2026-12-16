@@ -10,7 +10,21 @@ export interface EnhancerAnswer {
   files: { path: string; content: string }[];
 }
 
-const MARKER = /^[ \t]*@@@[ \t]*(SELECTION|FILE[ \t]+(.+?)|END)[ \t]*@*[ \t]*$/i;
+/**
+ * "@@@ SELECTION", "@@@ FILE css/style.css", "@@@ END". Models also write "@@@ FILE: path", or "@@@ FILE" with the
+ * path on the next line.
+ */
+const MARKER = /^[ \t]*@@@[ \t]*(SELECTION[ \t]*:?|FILE\b[ \t]*:?[ \t]*(.*?)|END)[ \t]*@*[ \t]*$/i;
+/** A line that is only a file path (the path of a "@@@ FILE" marker written on the next line). */
+const PATH_LINE = /^[ \t]*[`"'*]*([\w.\-/\\]+\.[A-Za-z0-9]{1,8})[`"'*]*[ \t]*$/;
+
+/** "`css/style.css`", "**css/style.css**" → "css/style.css". */
+const cleanPath = (p: string): string => p.trim().replace(/^[`"'*]+|[`"'*]+$/g, '').trim();
+
+const markerKind = (m: RegExpExecArray): 'SELECTION' | 'FILE' | 'END' => {
+  const word = m[1].toUpperCase();
+  return word.startsWith('SELECTION') ? 'SELECTION' : word.startsWith('END') ? 'END' : 'FILE';
+};
 
 /** Removes one wrapping markdown fence and blank lines around a block. */
 function cleanBlock(text: string): string {
@@ -34,6 +48,8 @@ export function parseAnswer(raw: string): EnhancerAnswer {
   const answer: EnhancerAnswer = { files: [] };
   let current: { kind: 'selection' } | { kind: 'file'; path: string } | undefined;
   let body: string[] = [];
+  /** A "@@@ FILE" marker without a path: the path is on the next line. */
+  let pathNext = false;
   const flush = (): void => {
     if (!current) return;
     const text = cleanBlock(body.join('\n'));
@@ -46,14 +62,25 @@ export function parseAnswer(raw: string): EnhancerAnswer {
   };
   for (const line of lines) {
     const m = MARKER.exec(line);
+    if (pathNext && !m) {
+      if (!line.trim()) continue;
+      pathNext = false;
+      const p = PATH_LINE.exec(line);
+      // Without a path, the block cannot be written anywhere: it is left out rather than put into the code.
+      current = p ? { kind: 'file', path: p[1] } : undefined;
+      if (p) continue;
+    }
     if (!m) {
-      body.push(line);
+      if (current) body.push(line);
       continue;
     }
     flush();
     body = [];
-    const kind = m[1].toUpperCase();
-    current = kind === 'SELECTION' ? { kind: 'selection' } : kind === 'END' ? undefined : { kind: 'file', path: m[2].trim() };
+    pathNext = false;
+    const kind = markerKind(m);
+    const written = cleanPath(m[2] ?? '');
+    if (kind === 'FILE' && !written) pathNext = true;
+    current = kind === 'SELECTION' ? { kind: 'selection' } : kind === 'END' || !written ? undefined : { kind: 'file', path: written };
   }
   flush();
   return answer;
@@ -69,7 +96,10 @@ export function partialSelection(raw: string): string | undefined {
   if (/^\s*(?:@|`)/.test(lines[lines.length - 1])) lines.pop();
   let body = lines;
   if (lines.some(l => MARKER.test(l))) {
-    const start = lines.findIndex(l => MARKER.exec(l)?.[1].toUpperCase() === 'SELECTION');
+    const start = lines.findIndex(l => {
+      const m = MARKER.exec(l);
+      return m !== null && markerKind(m) === 'SELECTION';
+    });
     if (start < 0) return undefined;
     const end = lines.findIndex((l, i) => i > start && MARKER.test(l));
     body = lines.slice(start + 1, end < 0 ? undefined : end);

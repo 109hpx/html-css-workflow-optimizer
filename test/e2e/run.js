@@ -36,6 +36,8 @@ fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({
   'chat.disableAIFeatures': true,
   // Without PHP installed, VS Code's own PHP validation would show "PHP installation could not be found" errors.
   'php.validate.enable': false,
+  // Most tests grant folder access themselves; "Project folder" is tested on its own.
+  'workflowOptimizer.folderAccess': 'Ask',
   // 0.5.0 settings: the suite checks that activation moves them to the 0.6.0 ones. The key is a dummy.
   'workflowOptimizer.inlineProvider': 'groq',
   'workflowOptimizer.endpoint': 'http://localhost:1234/v1/chat/completions',

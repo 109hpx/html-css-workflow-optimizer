@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { AiProvider, EnhancerMode, PROVIDERS, PROVIDER_LABELS, Settings, isEnabled, setMode, setProvider, settings, updateSetting } from './config';
 import { attachmentName, attachments, manageAttachments, onDidChangeAttachments } from './ai/attachments';
 import { storedKey } from './ai/credentials';
-import { allowedFolder, folderAccessCommand, folderName, onDidChangeFolderAccess } from './ai/folderAccess';
+import { effectiveFolder, folderAccessCommand, folderName, onDidChangeFolderAccess } from './ai/folderAccess';
 import { FALLBACK_CHAIN, fallbackStatus, inlineProvider } from './ai/routing';
 import { EXAM_AI_OFF, isExamActive, onDidChangeExam } from './exam/examMode';
 import { reportsEnabled } from './errorReport';
@@ -136,10 +136,13 @@ async function enhancerItems(): Promise<MenuItem[]> {
     { label: `$(sparkle) Inline suggestions: ${PROVIDER_LABELS[inlineProvider(s)]}`, description: 'set by Enhancer Mode' },
     separator('Context'),
     (() => {
-      const folder = allowedFolder();
-      return folder
-        ? { label: `$(folder-opened) Folder access: ${folderName(folder)}`, description: 'read & write until VS Code is closed · pick to change', open: () => folderAccessCommand() }
-        : { label: '$(folder) Folder access: not allowed', description: 'only the current file is changed · pick to allow', open: () => folderAccessCommand() };
+      const access = effectiveFolder();
+      if (!access) return { label: '$(folder) Folder access: not allowed', description: 'only the current file is changed · pick to allow', open: () => folderAccessCommand() };
+      return {
+        label: `$(folder-opened) Folder access: ${folderName(access.folder)}`,
+        description: access.automatic ? 'the project folder, used without asking · pick to change' : 'read & write until VS Code is closed · pick to change',
+        open: () => folderAccessCommand(),
+      };
     })(),
     {
       label: `$(attach) Attachments: ${attachments().length || 'none'}`,
@@ -224,6 +227,8 @@ export class StatusBar implements vscode.Disposable {
         if (e.affectsConfiguration('workflowOptimizer')) this.refresh();
       }),
       onDidChangeFolderAccess(() => this.refresh()),
+      // The tooltip names the project folder of the active file.
+      vscode.window.onDidChangeActiveTextEditor(() => this.refresh()),
       onDidChangeAttachments(() => this.refresh()),
       onDidChangeExam(() => this.refresh()),
     ];
@@ -238,7 +243,7 @@ export class StatusBar implements vscode.Disposable {
       return;
     }
     this.enhancer.tooltip = `Workflow Enhancer: ${s.enableEnhancer ? 'Enabled' : 'Disabled'}\nMode: ${s.enhancerMode} · ${modeSummary(s.enhancerMode, s.provider)}` +
-      `\nFolder: ${allowedFolder() ? `${folderName(allowedFolder()!)} (read & write)` : 'not allowed'}${attachments().length ? ` · ${attachments().length} attached` : ''}`;
+      `\nFolder: ${effectiveFolder() ? `${folderName(effectiveFolder()!.folder)} (read & write)` : 'not allowed'}${attachments().length ? ` · ${attachments().length} attached` : ''}`;
     this.enhancer.color = s.enableEnhancer ? undefined : DIMMED;
     this.inline.tooltip = `Inline helper: ${onOff(s.enableInlineHelper)} · ${PROVIDER_LABELS[inlineProvider(s)]}\nTrigger: ${s.inlineTriggerMode} · ${s.inlineDelayMs} ms`;
     this.inline.color = s.enableInlineHelper ? undefined : DIMMED;

@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { guardedEdit } from '../config';
 import { EnhancerAnswer } from './answerFormat';
-import { relativePath, resolveInside } from './folderAccess';
+import { isInside, relativePath, resolveInside } from './folderAccess';
 import { normalizeEol } from './inlinePreview';
 
 export interface FileChange {
@@ -41,6 +41,36 @@ async function currentText(uri: vscode.Uri): Promise<string | undefined> {
 }
 
 /** Turns an answer into file changes inside `folder`, dropping files whose content would stay the same. */
+/** Local href and src values of a page ("style.css", "../js/app.js"). */
+function pageLinks(text: string): string[] {
+  const found: string[] = [];
+  for (const m of text.matchAll(/\b(?:href|src)\s*=\s*["']([^"'?#]+)/gi)) {
+    if (!/^(?:[a-z][\w+.-]*:|\/\/|\/|#)/i.test(m[1].trim())) found.push(m[1].trim());
+  }
+  return found;
+}
+
+/**
+ * Where a path of an answer points. Paths are meant relative to the project folder, but for a page in a subfolder
+ * models often write them relative to the page ("style.css" for sklep1/style.css, "index.html" for the page
+ * itself). Such a path is read relative to the page when, from the project folder, it names no file but, from
+ * the page, it names the page itself or an existing file, or a new file that the page links that way.
+ */
+async function resolveAnswerPath(folder: vscode.Uri, doc: vscode.TextDocument, written: string, linked: Set<string>): Promise<vscode.Uri | undefined> {
+  const fromRoot = resolveInside(folder, written);
+  const pageDir = vscode.Uri.joinPath(doc.uri, '..');
+  if (doc.uri.scheme !== 'file' || !isInside(folder, doc.uri) || pageDir.fsPath === folder.fsPath) return fromRoot;
+  const clean = written.trim().replace(/^["'`]|["'`]$/g, '').replace(/\\/g, '/');
+  if (!clean || clean.startsWith('/') || /^[a-z]:/i.test(clean)) return fromRoot;
+  const joined = path.posix.normalize(`${relativePath(folder, pageDir)}/${clean}`);
+  const fromPage = joined === '..' || joined.startsWith('../') ? undefined : resolveInside(folder, joined);
+  if (!fromPage) return fromRoot;
+  if (!fromRoot) return fromPage;
+  if (fromPage.toString() === fromRoot.toString() || (await exists(fromRoot))) return fromRoot;
+  if (fromPage.toString() === doc.uri.toString() || (await exists(fromPage))) return fromPage;
+  return linked.has(fromPage.toString()) && !linked.has(fromRoot.toString()) ? fromPage : fromRoot;
+}
+
 export async function planChanges(
   answer: EnhancerAnswer,
   doc: vscode.TextDocument,
@@ -50,8 +80,14 @@ export async function planChanges(
   const changes: FileChange[] = [];
   const refused: string[] = [];
   let wholeDocument = false;
+  // Files the page links (as it is and as the answer writes it), resolved relative to the page.
+  const pageDir = vscode.Uri.joinPath(doc.uri, '..');
+  const linked = new Set<string>();
+  for (const text of [doc.getText(), ...answer.files.map(f => f.content), answer.selection ?? '']) {
+    for (const p of pageLinks(text)) linked.add(vscode.Uri.joinPath(pageDir, p).toString());
+  }
   for (const file of answer.files) {
-    const uri = resolveInside(folder, file.path);
+    const uri = await resolveAnswerPath(folder, doc, file.path, linked);
     if (!uri) {
       refused.push(file.path);
       continue;
@@ -74,6 +110,68 @@ export async function planChanges(
     changes.unshift({ uri: doc.uri, path: name, label: `${name} (selection)`, kind: 'selection', content: answer.selection });
   }
   return { changes, refused };
+}
+
+// ---------- Applying at once, with Undo ----------
+
+/** What a file held before and after an automatic change. `before` undefined: the file was created. */
+export interface AppliedChange {
+  uri: vscode.Uri;
+  path: string;
+  before: string | undefined;
+  after: string;
+  /** The file was saved by applyChanges() (it was not open), so it is saved again after Undo. */
+  save: boolean;
+}
+
+/** Applies the changes like applyChanges() and records each file before and after, for undoApplied(). */
+export async function applyWithUndo(changes: FileChange[], doc: vscode.TextDocument, selection: vscode.Range): Promise<AppliedChange[] | undefined> {
+  const wasOpen = openInTabs();
+  const before = new Map<string, string | undefined>();
+  for (const c of changes) before.set(c.uri.toString(), c.kind === 'new' ? undefined : await currentText(c.uri));
+  if (!(await applyChanges(changes, doc, selection))) return undefined;
+  const applied: AppliedChange[] = [];
+  for (const c of changes) {
+    const key = c.uri.toString();
+    if (applied.some(a => a.uri.toString() === key)) continue;
+    applied.push({ uri: c.uri, path: c.path, before: before.get(key), after: (await currentText(c.uri)) ?? '', save: c.kind === 'overwrite' && !wasOpen.has(key) });
+  }
+  return applied;
+}
+
+/**
+ * Deletes the files that were created and restores the others. A file the user changed since is kept as it is:
+ * its path is returned.
+ */
+export async function undoApplied(applied: AppliedChange[]): Promise<string[]> {
+  const kept: string[] = [];
+  const save: vscode.Uri[] = [];
+  const edit = new vscode.WorkspaceEdit();
+  for (const a of applied) {
+    const now = await currentText(a.uri);
+    if (now === undefined) continue; // already deleted
+    if (normalizeEol(now) !== normalizeEol(a.after)) {
+      kept.push(a.path);
+      continue;
+    }
+    if (a.before === undefined) {
+      edit.deleteFile(a.uri, { ignoreIfNotExists: true });
+      continue;
+    }
+    const target = await vscode.workspace.openTextDocument(a.uri);
+    edit.replace(a.uri, new vscode.Range(target.positionAt(0), target.positionAt(target.getText().length)), a.before);
+    if (a.save) save.push(a.uri);
+  }
+  if (!(await guardedEdit(() => vscode.workspace.applyEdit(edit)))) return applied.map(a => a.path);
+  for (const uri of save) await vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString())?.save();
+  return kept;
+}
+
+/** "created css/styl.css and changed index.html" */
+export function describeChanges(changes: FileChange[]): string {
+  const created = changes.filter(c => c.kind === 'new').map(c => c.path);
+  const changed = [...new Set(changes.filter(c => c.kind !== 'new').map(c => c.path))];
+  return [created.length ? `created ${created.join(', ')}` : '', changed.length ? `changed ${changed.join(', ')}` : ''].filter(Boolean).join(' and ');
 }
 
 // ---------- Review ----------
@@ -123,10 +221,22 @@ export async function showChanges(changes: FileChange[], doc: vscode.TextDocumen
   }
 }
 
+/**
+ * Files open in an editor tab. VS Code also keeps documents loaded that no tab shows (a stylesheet the page check
+ * read, for example); those count as closed, so a change to them is saved.
+ */
+function openInTabs(): Set<string> {
+  const open = new Set<string>();
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) if (tab.input instanceof vscode.TabInputText) open.add(tab.input.uri.toString());
+  }
+  return open;
+}
+
 /** Writes the changes. Overwritten files that were not open are saved; the current file is left for the user to save. */
 export async function applyChanges(changes: FileChange[], doc: vscode.TextDocument, selection: vscode.Range): Promise<boolean> {
   const edit = new vscode.WorkspaceEdit();
-  const wasOpen = new Set(vscode.workspace.textDocuments.map(d => d.uri.toString()));
+  const wasOpen = openInTabs();
   for (const c of changes) {
     if (c.kind === 'selection') {
       edit.replace(doc.uri, selection, c.content);
